@@ -1,0 +1,26 @@
+1.35.0
+New
+- Realistic stealth (new [Stealth] section, can be switched off). Darkness shortens the distance enemies notice you from instead of making you invisible. Moving gives you away, crouching and staying behind something help, and you stand out against light. In a fight you can get away into the dark.
+- Enemies hear your steps, further away the faster you move. They also hear you fall hard enough to get hurt. That only makes them come and look: they don't attack before they've seen you. Loud gunshots still make them attack. Jumping is silent.
+- Walls, closed doors and floors stop every noise you make except gunshots and explosions.
+- Suppressors work on enemies: they don't hear a cool one. Quick shots heat it up and let the noise out.
+- An alarm is a shout: only squadmates within 30 m hear it (10 m through walls and floors), not the whole squad at once. Those up to 60 m away come to look when they hear shooting.
+- Enemies in the arena patrol until they notice you.
+- Works with the Dodge mod: a roll on the ground is as loud as sprinting.
+
+Changed
+- Enemies lean round corners standing to their right and crouched to their left, and show much less of themselves.
+- Enemies get up from a crouch in about half a second and shoot over walls up to about 1.5 m. Behind taller ones that would show their head they crouch.
+- Calm enemies no longer spot you from up to 100 m away. In good light it's about 30 m standing, 35 m walking and 45 m running.
+- Wardens pick cover for their own size. Women, who can't crouch in this game, look for taller cover.
+
+Fixed
+- Arena enemies no longer take each other for enemies and shoot their own squad.
+- Wardens no longer grow more and more suspicious out of nothing until they attack you.
+- The guns of dead and knocked-out Wardens no longer go on firing by themselves.
+- After loading a saved game, enemies' second guns no longer hang in the air.
+- Enemies no longer find dead bodies from up to 100 m away.
+- Enemy bullets that miss you no longer turn round behind a fence.
+- A squad fighting someone else no longer takes you for its enemy when you shoot past it.
+- Enemies no longer throw more grenades than GrenadesPerEnemy.
+- A squad no longer gives up its search after one place it can't get to.
