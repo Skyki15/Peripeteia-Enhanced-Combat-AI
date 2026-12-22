@@ -2,6 +2,8 @@
 
 BepInEx mod for the game Peripeteia. Enemies take cover, lean, flank, throw grenades and fight as a squad, with more realistic stealth.
 
+**Download:** [Enhanced Combat AI on ModDB](https://www.moddb.com/games/peripeteia/addons/enhanced-combat-ai)
+
 See [README.txt](README.txt) for the full guide, settings and changelog.
 
 ## Install
