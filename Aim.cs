@@ -21,12 +21,16 @@ internal sealed class TargetInfo
     /// <summary>The enemy this is (null for the player and for anything else).</summary>
     public EnemyController Npc;
     private Transform _center, _head;
+    /// <summary>The middle of the head as the head joint has it (see MiddleOf).</summary>
+    private Vector3 _headMiddle;
     private CharacterController _cc;
     private HealthScript _hp;
     private float _gravity = -9.81f;
 
-    /// <summary>Chest, head, feet and root now; Velocity = the root's over the last 0.1 s.</summary>
-    public Vector3 Center, Head, Feet, RootPos, Velocity;
+    /// <summary>
+    /// Chest, middle of the head, the joint under it (the player's neck), feet and root now; Velocity = the root's over the last 0.1 s.
+    /// </summary>
+    public Vector3 Center, Head, Neck, Feet, RootPos, Velocity;
     public bool Grounded = true;
     private int _frame = -1;
     private float _nextFeet;
@@ -173,10 +177,30 @@ internal sealed class TargetInfo
             }
             catch { }
         }
+        if (Util.Alive(_head)) _headMiddle = MiddleOf(_head);
         // The player falls at twice Physics.gravity (PlayerMovement.Update: vSpeedVal += gravity.y * 2 * deltaTime).
         _gravity = Physics.gravity.y * (Player is not null ? 2f : 1f);
         Util.InfoOnce("target:" + how, $"Targets: '{Raw.name}' resolved through {how} (root '{Root.name}', chest " +
-                                         $"{(_center is not null ? _center.name : "estimated")}, head {(_head is not null ? _head.name : "estimated")}).");
+                                         $"{(_center is not null ? _center.name : "estimated")}, head {(_head is not null ? _head.name : "estimated")}" +
+                                         (Util.Alive(_head) ? $", its middle {(_head.TransformPoint(_headMiddle) - _head.position).magnitude:0.00} m from that joint)." : ")."));
+    }
+
+    /// <summary>
+    /// What the game calls the head is the joint under it; the player's is her neck, 18 cm below the middle of her head. With only her
+    /// head over a wall they looked for her inside the wall. The middle of the head is that of its hitbox.
+    /// </summary>
+    private static Vector3 MiddleOf(Transform head)
+    {
+        try
+        {
+            var box = head.GetComponent<Collider>();
+            if (!Util.Alive(box)) return Vector3.zero;
+            if (box.TryCast<SphereCollider>() is { } ball) return ball.center;
+            if (box.TryCast<CapsuleCollider>() is { } capsule) return capsule.center;
+            if (box.TryCast<BoxCollider>() is { } cube) return cube.center;
+        }
+        catch (Exception e) { Util.Warn("head", e); }
+        return Vector3.zero;
     }
 
     public void Refresh()
@@ -189,9 +213,12 @@ internal sealed class TargetInfo
         else if (Util.Alive(_cc)) Center = _cc.transform.TransformPoint(_cc.center);
         else Center = Raw.position + (Player is not null ? Vector3.up * 1f : Vector3.zero);
 
-        if (Util.Alive(_head)) Head = _head.position;
-        else if (Util.Alive(_cc)) Head = Center + Vector3.up * (_cc.height * 0.38f);
-        else Head = Center + Vector3.up * 0.6f;
+        if (Util.Alive(_head))
+        {
+            Neck = _head.position;
+            Head = _head.TransformPoint(_headMiddle);
+        }
+        else Head = Neck = Center + Vector3.up * (Util.Alive(_cc) ? _cc.height * 0.38f : 0.6f);
 
         float now = Time.time;
         if (now >= _nextFeet)
@@ -211,20 +238,20 @@ internal sealed class TargetInfo
 
     /// <summary>
     /// Where to aim at a point on the target (given at its pose now, e.g. its chest) for a shooter whose picture of the
-    /// target is <paramref name="delay"/> seconds old, as a person's eyes and hands lag behind what happens. With
-    /// <paramref name="lead"/> it carries the target on from where it saw it, at the speed and in the direction it saw
+    /// target is <paramref name="delay"/> seconds old, as a person's eyes and hands lag behind what happens. It
+    /// carries the target on from where it saw it, at the speed and in the direction it saw
     /// then (falling, while in the air), to where it will be when the bullet arrives. The game's guns hit the instant
     /// they fire, so that's now: at a steady run the prediction is spot on, and a change of direction beats it for
-    /// about <paramref name="delay"/>. Without <paramref name="lead"/> it aims where it saw the target.
+    /// about <paramref name="delay"/>.
     /// </summary>
-    public Vector3 Predict(Vector3 point, float delay, bool lead)
+    public Vector3 Predict(Vector3 point, float delay)
     {
-        if (_pathN < 2 || (delay <= 0.001f && !lead)) return point;
+        if (_pathN < 2) return point;
         float now = Time.time;
         float seenAt = Mathf.Max(now - Mathf.Clamp(delay, 0f, 0.5f), OldestTime);
         var p = PosAt(seenAt, out bool grounded);
         float ahead = now - seenAt; // + the bullet's flight time, which is 0 for the game's hitscan guns
-        if (lead && ahead > 0f)
+        if (ahead > 0f)
         {
             var v = VelocityAt(seenAt, out float span);
             if (span > 0f)
@@ -302,14 +329,15 @@ internal sealed class TargetInfo
 }
 
 /// <summary>
-/// Where a soldier points its gun: the target's chest (or head, for a settled sniper) where it predicts the target to be
-/// (<see cref="TargetInfo.Predict"/>), plus an error that's large when it has just peeked out or is moving, under fire
-/// or shooting at a fast target, and shrinks as it settles. The error drifts smoothly (a person's aim wanders), it
-/// isn't per-shot noise. The gun's own spread comes on top.
+/// Where a soldier points its gun: the target's chest (the head, when that's all it sees; the neck, for a settled sniper)
+/// where it predicts the target to be (<see cref="TargetInfo.Predict"/>), plus an error that's large when it has just peeked
+/// out, is moving or under fire, and shrinks as it settles. The error drifts smoothly (a person's aim wanders), it isn't
+/// per-shot noise. Behind someone who moves the aim lags as well, by the gun's <see cref="Handling"/>. The gun's own spread comes on top.
 /// </summary>
 internal sealed class AimModel
 {
     private readonly float _p1 = Util.Rand(0f, 6.28f), _p2 = Util.Rand(0f, 6.28f), _p3 = Util.Rand(0f, 6.28f), _p4 = Util.Rand(0f, 6.28f);
+    private readonly float _p5 = Util.Rand(0f, 6.28f), _p6 = Util.Rand(0f, 6.28f);
     private readonly float _f = Util.Rand(0.85f, 1.2f);
     public float Since;
 
@@ -324,11 +352,13 @@ internal sealed class AimModel
         // Measured in game (1.0.5): at 30 m the aim point alone was 0.66 m off, mostly from these multipliers and the
         // moving-target term, so they're smaller now; a settled, calm rifleman is now about 0.17 m off at 30 m.
         float settle = 1f + 0.7f * Mathf.Exp(-(now - Since) / Mathf.Max(0.05f, Plugin.SettleTime.Value * s.SettleScale));
-        float moving = Util.Alive(s.Agent) && s.Agent.velocity.sqrMagnitude > 0.36f ? 1.3f : 1f;
+        // (In the CIA agent's side steps and jumps the game thinks he stands still. At a run he aims no better than in those.)
+        float pace = Util.Alive(s.Agent) ? s.Agent.velocity.sqrMagnitude : 0f;
+        float moving = s.Acro is { Busy: true } || (s.Agile && pace > 16f) ? 2f : pace > 0.36f ? 1.3f : 1f;
         float underFire = now - s.DamagedAt < 1.5f || s.Ec.suppressionTimer > 0f ? 1.15f : 1f;
         underFire = Mathf.Max(underFire, PinMeter.AimMul[s.PinTier]); // pinned down by the player's fire
-        float speed = Util.Flat(targetVel).magnitude;
-        radius = (err * settle * moving * underFire + speed * 0.025f * Plugin.MovingTarget.Value) / Mathf.Max(0.2f, Plugin.AimSkill.Value);
+        float skill = Mathf.Max(0.2f, Plugin.AimSkill.Value);
+        radius = err * settle * moving * underFire / skill;
         if (suppress) radius = Mathf.Max(radius * 1.2f, 0.45f);
 
         // Slow drift: the game turns the body toward this point with some lag, so a fast-wandering point is missed by more.
@@ -344,6 +374,16 @@ internal sealed class AimModel
         var up = Vector3.Cross(fwd, right);
         // No lead here any more: basePoint is already where the target is predicted to be. (Up to 1.1.0 this added
         // 0.16 s of velocity, which put the aim 1.7 m in front of a player running at 10.5 m/s.)
-        return basePoint + (right * nx + up * (ny * 0.75f)) * radius;
+        var point = basePoint + (right * nx + up * (ny * 0.75f)) * radius;
+        // But it doesn't keep up with someone who moves across its line of fire, the less so the heavier the gun and the further
+        // away they are: the aim falls behind them, catches up and falls behind again.
+        var across = targetVel - fwd * Vector3.Dot(targetVel, fwd);
+        float theirs = across.magnitude;
+        if (theirs > 0.3f)
+        {
+            float share = 0.45f + 0.55f * (Mathf.Sin(t * 3.1f + _p5) * 0.6f + Mathf.Sin(t * 5.3f + _p6) * 0.4f); // -0.1 to 1
+            point -= across / theirs * (w.Handling.Behind(theirs, dist) * share * Plugin.MovingTarget.Value / skill);
+        }
+        return point;
     }
 }

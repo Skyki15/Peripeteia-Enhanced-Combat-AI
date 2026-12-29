@@ -246,11 +246,11 @@ internal sealed partial class TacSoldier
         var srch = Squad.Search;
         if (Squad.InContact || !srch.Active)
         {
-            Go(Squad.InContact ? Tac.Engage : Tac.Hold, now);
+            Go(Blade ? Tac.Blade : Squad.InContact ? Tac.Engage : Tac.Hold, now);
             return;
         }
         // A pause to reload (topping up a low magazine) before going on.
-        if (Util.Alive(Gun))
+        if (Util.Alive(Gun) && !Blade)
         {
             if (!Gun.reloading && Gun.CurrentAmmoCount < Gun.AmmoCount && AmmoFrac < 0.35f) Ec.reloadin = true;
             if (Gun.reloading)

@@ -215,7 +215,24 @@ internal static class Stats
     public static readonly int[] TierHits = new int[5];
     public static int CloseFights, TurnedToFire, LookAwayPeeks, EarlyDucks, OpenStands, GunnerPushes;
     public static int Searches, PlacesCleared, FoundInSearch, CornersSliced;
-    public static float LookAwaySeconds;
+    /// <summary>Covering fire: how often, its shots, and how often a wall long before that place was in the way.</summary>
+    public static int Covers, CoverShots, CoverWalls;
+    /// <summary>Shots the game's own last look would have held back (the CIA agent's and the others').</summary>
+    public static int LetThroughAgent, LetThrough;
+    /// <summary>How often one saw only your head, the shots at it, and those the game would have held back.</summary>
+    public static int HeadLooks, HeadShots, LetThroughHead;
+    /// <summary>How often one that stood still turned its body after you (TacSoldier.TurnBody).</summary>
+    public static int Turns;
+    /// <summary>One away from its cover had something right in front of its gun: it held its fire and moved.</summary>
+    public static int Shut;
+    /// <summary>How often one began to shoot from the hip, and how often one lowered its gun to aim past something (TacSoldier.HoldGun).</summary>
+    public static int FromHip, Lowered;
+    /// <summary>Enemies with a blade (Soldier.Melee.cs): what they did, and the seconds they circled, waited for their turn and were in reach.</summary>
+    public static int Charges, Hidden, Blows, StepsBack, Followed, NoWays, Stalks;
+    /// <summary>Grenades of a swordsman (Soldier.Nades.cs), and how often he leapt right after one.</summary>
+    public static int Nades, NadeLeaps, OpenNades, EmptyNades, AtGuards, Misses;
+    public static float Circled, Waited, InReach;
+    public static float LookAwaySeconds, CoverSeconds;
     private static float _next = 60f;
 
     public static void Tick(float now)
@@ -236,11 +253,31 @@ internal static class Stats
         if (PinShots > 0)
             Plugin.L.LogInfo($"Suppression so far: {PinShots} of your shots came close to an enemy; pinned down light {TierHits[1]}, " +
                              $"medium {TierHits[2]}, heavy {TierHits[3]}, extreme {TierHits[4]} times; {PeeksSkipped} peeks skipped while pinned.");
+        if (Covers + LetThrough + LetThroughAgent > 0)
+            Plugin.L.LogInfo($"Covering fire so far: {Covers} times, {CoverSeconds:0} s in all, {CoverShots} shots; {CoverWalls} times a wall " +
+                             $"was in the way. The game itself would have held back {LetThrough} shots, and {LetThroughAgent} of the CIA agent's.");
+        if (Turns + HeadLooks + Shut + FromHip + Lowered > 0)
+            Plugin.L.LogInfo($"Aim so far: {Turns} times one standing still turned its body after you. {HeadLooks} times one saw only your head: " +
+                             $"{HeadShots} shots at it, {LetThroughHead} of them the game itself would have held back. " +
+                             $"{Shut} times one held its fire because something was right in front of its gun, {Lowered} times one aimed with " +
+                             $"the gun lower for that. {FromHip} times one started to shoot from the hip.");
+        if (Flinch.Spared + Flinch.Others > 0)
+            Plugin.L.LogInfo($"Flinching so far: {Flinch.Spared} bullets didn't make anyone flinch ({Flinch.SparedSeconds:0} s of it in the game itself), " +
+                             $"{Flinch.Others} other hits did.");
         if (CloseFights + TurnedToFire + LookAwayPeeks + EarlyDucks + OpenStands + GunnerPushes > 0)
             Plugin.L.LogInfo($"Close quarters so far: {CloseFights} times. Turned toward fire they couldn't see: {TurnedToFire} times. " +
                              $"While you looked away: {LookAwayPeeks} peeks kept shooting ({LookAwaySeconds:0} s longer in all), " +
                              $"{OpenStands} times one in the open stopped to shoot; looking at them made {EarlyDucks} duck early. " +
                              $"Riflemen and pistol users pushed under their machine gunner's fire {GunnerPushes} times.");
+        if (Charges + Blows + Nades + OpenNades > 0)
+            Plugin.L.LogInfo($"Blades so far: {Hidden} times behind cover on the way to you, {Charges} charges, {Blows} rows of blows, {StepsBack} steps back; {Circled:0} s going round you " +
+                             $"({Waited:0} s of it waiting for the others), {InReach:0} s within reach of you; {Stalks} times one let you get away for a leap, {Followed} times one ran after you " +
+                             $"out of sight, {NoWays} times there was no way to you. {Nades} grenades at somebody in cover, {NadeLeaps} times a leap came right after it. {OpenNades} grenades at somebody in the open; {EmptyNades} of them all because your gun was empty. {AtGuards} times one went round your guard, {Misses} times one saw you miss him.");
+        if (Topielec.Told() is { } told) Plugin.L.LogInfo(told);
+        if (AgentBody.Any)
+            Plugin.L.LogInfo($"CIA agent so far: {AgentBody.Steps} side steps, {AgentBody.CoverSteps} of them into cover and {AgentBody.CloserSteps} toward it ({AgentBody.StepShots} shots in them), {AgentBody.Rolls} rolls " +
+                             $"({AgentBody.RollShots} shots in them, {AgentBody.Hits} hits did nothing to him), {AgentBody.Springs} jumps aside, " +
+                             $"{AgentBody.Leaps} on his way and {AgentBody.Hops} to shoot over his cover ({AgentBody.JumpShots} shots in them).");
         if (Searches > 0)
             Plugin.L.LogInfo($"Searches so far: {Searches}; {PlacesCleared} places cleared, {CornersSliced} corners checked " +
                              $"before going round; found you {FoundInSearch} times.");

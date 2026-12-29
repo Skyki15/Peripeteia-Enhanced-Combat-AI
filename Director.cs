@@ -67,7 +67,12 @@ public class Director : MonoBehaviour
         bool enabled = Plugin.Enabled.Value;
         if (!enabled)
         {
-            if (_wasEnabled) ReleaseAll();
+            if (_wasEnabled)
+            {
+                ReleaseAll();
+                AgentBody.StopAll();
+                Posture.StopAll();
+            }
             _wasEnabled = false;
             return;
         }
@@ -79,8 +84,12 @@ public class Director : MonoBehaviour
         Loadout.Tick(now);
         SightLog.Tick(now);
         Allies.Tick(now);
+        try { Topielec.HerReload(now); }
+        catch (Exception e) { Util.Warn("topielec-reload", e); }
         Alarm.Tick(now);
+        AgentBody.Watch();
         DodgeLink.Tick();
+        MeleeLink.Tick();
         Grenades.Tick(now);
         Stats.Tick(now);
         for (int i = List.Count - 1; i >= 0; i--)
@@ -122,7 +131,7 @@ public class Director : MonoBehaviour
         catch { }
         List.Add(s);
         TacSquad.Join(s);
-        Plugin.Decision($"[{s.Label}] takes cover tactics ({s.W?.Class.ToString() ?? "?"}, faction '{ec.Faction}', " +
+        Plugin.Decision($"[{s.Label}] {(s.Blade ? "comes with a blade" : "takes cover tactics")} ({s.W?.Class.ToString() ?? "?"}, faction '{ec.Faction}', " +
                         $"squad {s.Squad.Faction}/{s.Squad.Id}, {s.Squad.Members.Count} in the fight)");
         return s;
     }

@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace EnhancedCombatAI;
 
-internal enum WClass { Pistol, SMG, Shotgun, Rifle, MachineGun, Sniper, Launcher }
+internal enum WClass { Pistol, SMG, Shotgun, Rifle, MachineGun, Sniper, Launcher, Melee }
 
 internal enum PushStyle { Aggressive, Careful, Never }
 
@@ -39,12 +39,15 @@ internal sealed class WeaponProfile
     /// bursts went 4-6 m wide at 30 m even at a third of the game's spread.
     /// </summary>
     public float MaxSpreadDeg;
+    /// <summary>How well its user keeps up with someone who moves.</summary>
+    public Handling Handling;
 
     /// <summary>[Ranges] min and max for this class: closer than min it backs off, farther than max it moves up.</summary>
     public (float Min, float Max) Ranges
     {
         get
         {
+            if (Class == WClass.Melee) return (0f, 3f); // (Soldier.Melee sets its own)
             var (lo, hi) = Class switch
             {
                 WClass.Shotgun => (Plugin.MinShotgun, Plugin.MaxShotgun),
@@ -93,6 +96,21 @@ internal static class Weapons
         return true;
     }
 
+    /// <summary>
+    /// A sword, a bayonet: to the game it's a gun without damage, and the part of it that hurts is a damagearea of its own.
+    /// </summary>
+    public static bool IsBlade(Shoot g)
+    {
+        if (!Util.Alive(g) || IsRealGun(g)) return false;
+        try
+        {
+            if (g.GetComponent<meleeWeapon>() is not null || g.GetComponentInChildren<damagearea>(true) is not null) return true;
+            var info = g.itemInfo;
+            return Util.Alive(info) && info.GetComponent<meleeWeapon>() is not null;
+        }
+        catch { return false; }
+    }
+
     public static WeaponProfile Get(Shoot g)
     {
         int id = g.GetInstanceID();
@@ -108,6 +126,15 @@ internal static class Weapons
         string name = "?";
         try { var info = g.itemInfo; if (Util.Alive(info) && !string.IsNullOrEmpty(info.ItemName)) name = info.ItemName; } catch { }
         if (name == "?") try { name = g.gameObject.name; } catch { }
+
+        if (IsBlade(g))
+        {
+            var blade = Profile(WClass.Melee, true);
+            blade.Name = name;
+            blade.Handling = Handling.Of(WClass.Melee);
+            if (Logged.Add(name + "|" + WClass.Melee)) Plugin.L.LogInfo($"Weapon '{name}' -> Melee (a blade: whoever holds it fights with it, not like a gunman)");
+            return blade;
+        }
 
         bool semi = g.SemiAuto;
         int shots = g.ShotNumber, mag = g.AmmoCount, dmg = g.DMG;
@@ -136,19 +163,21 @@ internal static class Weapons
 
         var p = Profile(c, semi);
         p.Name = name;
+        p.Handling = ov.HasValue ? Handling.Of(c) : Handling.Of(g, name, c);
         if (Logged.Add(name + "|" + c))
             Plugin.L.LogInfo($"Weapon '{name}' -> {c} ({why}; damage {dmg}, effective range {range:0.#}, rate of fire {rof:0.#}, " +
                              $"magazine {mag}, semi-auto {semi}, projectiles {shots}, pump {pump}, one-handed {oneHanded}, zoom {zoom:0.#}; " +
                              $"recoil {g.MinRecoil:0.##}-{g.MaxRecoil:0.##} gain {g.RecoilGain:0.##} recovery {g.RecoilRecovery:0.##}, " +
                              $"cone {g.moddedConeRadius:0.##}+{g.playerConeRadius:0.##}, this enemy's recoilMod {g.recoilMod:0.##}; " +
-                             $"spread limited to {(p.MaxSpreadDeg > 0f ? $"{p.MaxSpreadDeg:0.#} deg" : "nothing")})");
+                             $"spread limited to {(p.MaxSpreadDeg > 0f ? $"{p.MaxSpreadDeg:0.#} deg" : "nothing")}; " +
+                             $"handled like {(p.Handling.Rank == 3 ? "an" : "a")} {p.Handling.Name}, {p.Handling.Rank} of {Handling.All.Length})");
         return p;
     }
 
     /// <summary>Guns whose stats don't say what they are (the setting WeaponClasses still overrides these).</summary>
     private static WClass? BuiltIn(string name)
     {
-        // The SKS: a semi-automatic carbine the user wants fought with like a marksman rifle.
+        // The SKS: a semi-automatic carbine, fought with like a marksman rifle.
         if (name.Equals("SKS", StringComparison.OrdinalIgnoreCase) || name.StartsWith("SKS ", StringComparison.OrdinalIgnoreCase))
             return WClass.Sniper;
         return null;
@@ -165,7 +194,7 @@ internal static class Weapons
             var key = pair.Substring(0, eq).Trim();
             var val = pair.Substring(eq + 1).Trim();
             if (key.Length == 0 || name.IndexOf(key, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            if (Enum.TryParse(val, true, out WClass c)) return c;
+            if (Enum.TryParse(val, true, out WClass c) && c != WClass.Melee) return c;
         }
         return null;
     }
@@ -195,7 +224,7 @@ internal static class Weapons
         }
         p.Push = c switch
         {
-            WClass.SMG or WClass.Shotgun => PushStyle.Aggressive,
+            WClass.SMG or WClass.Shotgun or WClass.Melee => PushStyle.Aggressive,
             WClass.Rifle or WClass.Pistol => PushStyle.Careful,
             _ => PushStyle.Never,
         };

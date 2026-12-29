@@ -37,7 +37,8 @@ internal sealed partial class TacSoldier
         {
             if (now < _nextGunCheck) return _gunBlocked;
             _nextGunCheck = now + 0.1f;
-            if (GunLine(out var side, out var past) && Rays.Spend(1)) _gunBlocked = Rays.Blocked(side, past, out _);
+            if (GunLine(out var side, out var past) && Rays.Spend(2))
+                _gunBlocked = Rays.Blocked(side, past, out _) || (Util.Alive(Gun.muzzle) && Rays.Blocked(Gun.muzzle.position, past, out _));
             return _gunBlocked;
         }
         if (now >= _nextGunCheck)
@@ -56,6 +57,35 @@ internal sealed partial class TacSoldier
         }
         if (_gunBlocked && _shuffleLeft <= 0f && now >= _nextNudge) StepOutForGun(now);
         return _gunBlocked;
+    }
+
+    private float _nextShut, _shutAt = -9f, _shutSince;
+    private bool _shut;
+
+    /// <summary>
+    /// The same away from its cover: it sees you, but holds its gun lower than its eyes and to one side, and there's something
+    /// right in front of that: the wall it looks over, the edge of a corner. Then it holds its fire, and up close it moves (Close).
+    /// </summary>
+    private bool GunShut(float now)
+    {
+        if (now >= _nextShut)
+        {
+            if (!GunLine(out var from, out var to)) _shut = _shut && now - _nextShut < 0.5f; // still turning there
+            else if (Rays.Spend(2))
+            {
+                _nextShut = now + 0.12f;
+                // (The way of the bullet itself too: that's a few cm above this line halfway, and there may be a beam or a lintel.)
+                _shut = Rays.Stops(from, to) || (Util.Alive(Gun.muzzle) && Rays.Stops(Gun.muzzle.position, to));
+            }
+        }
+        if (!_shut) return false;
+        if (now - _shutAt > 0.5f)
+        {
+            _shutSince = now;
+            Stats.Shut++;
+        }
+        _shutAt = now;
+        return true;
     }
 
     private void StepOutForGun(float now)

@@ -5,6 +5,9 @@ using UnityEngine.AI;
 
 namespace EnhancedCombatAI;
 
+/// <summary>For the log: what an enemy that sees its target is doing about it, or what keeps it from firing.</summary>
+internal enum Held { Firing, Busy, Aim, Pause, Cover, Gun, Mate, Raising, Turning, Empty }
+
 internal enum Tac
 {
     /// <summary>Just started fighting (or lost its cover): looking for cover.</summary>
@@ -27,6 +30,8 @@ internal enum Tac
     Close,
     /// <summary>The squad lost the target a while ago: leading or following its search.</summary>
     Search,
+    /// <summary>It fights with a sword or a bayonet (Soldier.Melee.cs).</summary>
+    Blade,
 }
 
 /// <summary>
@@ -40,6 +45,8 @@ internal sealed class Kit
     /// <summary>Rolled once per enemy: whether a careful (rifle, pistol) one is one of the aggressive few.</summary>
     public readonly float Roll = UnityEngine.Random.value;
     public int GrenadesThrown;
+    /// <summary>No grenades of a swordsman's before that (Soldier.Nades.cs).</summary>
+    public float NadeRest;
 
     public static Kit Of(EnemyController ec)
     {
@@ -75,10 +82,11 @@ internal sealed partial class TacSoldier
 
     /// <summary>
     /// Aggressive by nature: shotgun and SMG users always; riflemen and pistol users only the [Squad] AggressiveShare of
-    /// them; support gunners, marksmen, snipers, machine gunners and launchers never.
+    /// them; support gunners, marksmen, snipers, machine gunners and launchers never. (A CIA agent with a machine gun is one of
+    /// the riflemen here.)
     /// </summary>
     public bool RolledAggressive => W != null && (W.Push == PushStyle.Aggressive ||
-        (W.Push == PushStyle.Careful && Role is Role.Rifleman or Role.Flanker && _kit.Roll < Plugin.AggressiveShare.Value));
+        ((Agile ? !KeepsAway : W.Push == PushStyle.Careful && Role is Role.Rifleman or Role.Flanker) && _kit.Roll < Plugin.AggressiveShare.Value));
 
     /// <summary>
     /// Fights aggressively right now: closes in, bounds across open ground, is sent round the flank first. The
@@ -94,7 +102,7 @@ internal sealed partial class TacSoldier
     /// Never pushes in: snipers and marksmen hold their ground, and machine and support gunners keep the target's head
     /// down so the others can push (they're the first asked for covering fire). Nor does one that can't move at all.
     /// </summary>
-    public bool NeverPushes => W == null || W.Push == PushStyle.Never || Role is Role.Marksman or Role.Support || Immobile;
+    public bool NeverPushes => W == null || Immobile || (Agile ? KeepsAway : W.Push == PushStyle.Never || Role is Role.Marksman or Role.Support);
 
     /// <summary>
     /// Can't move: the game gave it no run speed (a guard placed to stand its post), or it got stuck on the way to cover
@@ -122,7 +130,7 @@ internal sealed partial class TacSoldier
     /// <summary>The fight of one that can't move: stand, shoot what it sees, reload where it is, duck when pinned hard.</summary>
     private void StandYourGround(float now, Vector3 me)
     {
-        Stay(me, PinTier >= 3);
+        Stay(me, HeldDown >= 3);
         if (Util.Alive(Gun) && !Gun.reloading && Gun.CurrentAmmoCount <= 0 && Gun.AmmoCount > 0) Ec.reloadin = true;
         AimAtTarget(false);
         _wantFire = Visible && Squad.TargetUp && Settled(now) && BurstAllows(now, false);
@@ -154,6 +162,8 @@ internal sealed partial class TacSoldier
     private float _standUpAt = -10f, _noSuppressUntil;
 
     public bool Visible;
+    /// <summary>It sees your head, but not your chest: that's what it shoots at then.</summary>
+    public bool HeadOnly;
     public float LastSaw = -999f, DamagedAt = -999f, LastActive;
     private float _nextVis, _gamePerceived = -999f;
 
@@ -170,7 +180,7 @@ internal sealed partial class TacSoldier
     public float MoveTop, MoveStart;
     public int MoveMode;
     public Vector3 MoveFrom;
-    private float _wantTime, _blockFriendly, _blockLowered, _blockAlign, _blockCycling, _blockMate, _blockCover, _missSum;
+    private float _wantTime, _blockFriendly, _blockLowered, _blockAlign, _blockCycling, _blockMate, _blockCover, _blockWall, _missSum;
     private int _peekShots, _missCount, _matePeeks;
 
     /// <summary>This enemy in the list of everyone on a side (for its line of fire and grenades).</summary>
@@ -185,12 +195,20 @@ internal sealed partial class TacSoldier
     private float _pinnedSince;
     private bool _preAimed;
     /// <summary>Not pinned down enough to stop it moving up, flanking or relocating without need.</summary>
-    private bool Calm => PinTier < 2;
-    private bool UseCorner => Plugin.CornerAim.Value && !Visible && Corner.Valid;
+    private bool Calm => HeldDown < 2;
+    private bool UseCorner => !Visible && Corner.Valid;
 
     /// <summary>Where it's told to aim this frame (for the shot measurements).</summary>
     public Vector3 LastLook => _look;
     public bool WantsFire => _wantFire && !_handsOff;
+    /// <summary>
+    /// Right before a shot the game wants a clear line from the enemy's head to where ITS senses last had the target
+    /// (Patches.LastLookPost). In covering fire that place is often behind a wall by then, and about half of the shots never
+    /// came. The mod has looked along the gun by itself (GunClear, GetsThere), so then the game's look doesn't count. Nor does it
+    /// when it sees just your head: that place, 0.7 m above your feet, is behind your cover. For the CIA agent it never does.
+    /// </summary>
+    public bool SkipsLastLook => WantsFire && (Agile || Blade || HeadOnly || State == Tac.Suppress);
+    private Held _held;
 
     public void RecordShot(float miss)
     {
@@ -226,8 +244,8 @@ internal sealed partial class TacSoldier
         Tr = ec.transform;
         Size = Mathf.Clamp(Tr.lossyScale.y, 0.5f, 3f);
         var anim = ec.anim;
-        if (Util.Alive(anim) && anim.layerCount > BodyLayer && anim.HasState(BodyLayer, Animator.StringToHash(AnimStand)))
-            CanCrouch = anim.HasState(BodyLayer, Animator.StringToHash(AnimCrouch));
+        if (Util.Alive(anim) && anim.layerCount > BodyLayer && Engine.HasState(anim, BodyLayer, Animator.StringToHash(AnimStand)))
+            CanCrouch = Engine.HasState(anim, BodyLayer, Animator.StringToHash(AnimCrouch));
         Agent = ec.agent;
         string n = ec.CharacterName;
         if (string.IsNullOrEmpty(n)) n = ec.gameObject.name;
@@ -243,6 +261,8 @@ internal sealed partial class TacSoldier
         }
         Moves.Describe(ec);
         RefreshGun();
+        try { Acro = AgentBody.Of(ec); }
+        catch (Exception e) { Util.Warn("agent-parts", e); }
         float now = Time.time;
         _stateSince = now;
         LastActive = now;
@@ -267,12 +287,13 @@ internal sealed partial class TacSoldier
 
     /// <summary>
     /// Where it stands on the floor. The enemy's own position is about 0.9 m up (the agent's base offset), so the floor
-    /// under it comes from the navmesh (a few times a second).
+    /// under it comes from the navmesh (a few times a second). In a jump: where it will land.
     /// </summary>
     public Vector3 Feet
     {
         get
         {
+            if (Acro is { Now: AgentMove.Jump }) return Acro.Goal;
             var p = Tr.position;
             float now = Time.time;
             if (now >= _nextFeet)
@@ -287,14 +308,14 @@ internal sealed partial class TacSoldier
     public bool IsRelocating => State == Tac.MoveToCover && !_moveUrgent;
     public bool CanTakeOrders => Usable && W != null && !_flankOrdered && !_lkpOrdered && _query == null && Calm && !Immobile &&
                                  (State is Tac.InCover or Tac.Peek or Tac.Hold or Tac.Skirmish);
-    public bool CanSuppress => Usable && W != null && Cover != null && Cover.CanShoot && AmmoFrac > 0.25f && PinTier < 3 &&
+    public bool CanSuppress => Usable && W != null && Cover != null && Cover.CanShoot && AmmoFrac > 0.25f && HeldDown < 3 &&
                                Time.time >= _downUntil && Time.time >= _noSuppressUntil && (State is Tac.InCover or Tac.Peek or Tac.Hold);
     public int MagSize => Util.Alive(Gun) ? Gun.AmmoCount : 0;
     public float AmmoFrac => Util.Alive(Gun) && Gun.AmmoCount > 0 ? (float)Gun.CurrentAmmoCount / Gun.AmmoCount : 1f;
 
     public static bool Eligible(EnemyController ec)
     {
-        if (ec.status != EnemyController.AIStatus.attacking) return false;
+        if (ec.status != EnemyController.AIStatus.attacking || Topielec.Is(ec)) return false;
         if (!ec.hasGun || !Util.Alive(ec.attachedGun)) return false;
         var ag = ec.agent;
         if (!Util.Alive(ag) || !ag.isActiveAndEnabled || !ag.isOnNavMesh) return false;
@@ -338,6 +359,7 @@ internal sealed partial class TacSoldier
             _wantFire = true;
             _hasDest = false;
             _handsOff = true;
+            Holds = GunHold.Rest;
             // The game moves it around now (out of ammo, switching weapons): not in a crouch.
             if (_crouchState) StandUpNow(now);
             return;
@@ -346,16 +368,24 @@ internal sealed partial class TacSoldier
         Squad.Refresh();
         var me = Feet;
         Dist = Util.FlatDist(me, Squad.ThreatFeet);
-        CurrentBand = Weapons.BandFor(RoleW ?? W, Squad, Dist, Aggressive);
+        if (Blade)
+        {
+            if (Ec.suspicionIncrease > 0f) _gamePerceived = now;
+            UpdateVisibility(now);
+            BladeFight(now, me);
+            return;
+        }
+        CurrentBand = Nearer(Weapons.BandFor(RoleW ?? W, Squad, Dist, Aggressive));
         if (Ec.suspicionIncrease > 0f) _gamePerceived = now;
         UpdateVisibility(now);
         TrackShots(now);
         if (Visible && State is Tac.Peek or Tac.Suppress) _peekSaw += Time.deltaTime;
         UpdatePin(now);
         UpdateWatched(now);
-        if (!Visible && Plugin.CornerAim.Value) Corner.Update(this, now);
+        if (!Visible) Corner.Update(this, now);
 
         _wantFire = false;
+        _held = Held.Busy;
         _look = UseCorner ? Corner.AimPoint : Squad.ThreatCenter;
 
         if (Immobile) StandYourGround(now, me);
@@ -374,14 +404,23 @@ internal sealed partial class TacSoldier
             case Tac.Skirmish: Skirmish(now, me); break;
             case Tac.Hold: Hold(now, me); break;
             case Tac.Throw: ThrowGrenade(now, me); break;
+            case Tac.Blade: Go(Tac.Engage, now); break; // it has put its blade away for a gun
         }
 
         // Close enough to be a danger: shoot back whatever it's doing (except reloading).
-        if (!_wantFire && State != Tac.Reload && Visible && Dist < Plugin.SelfDefense.Value)
+        if (!_wantFire && State != Tac.Reload && Visible && (Dist < Plugin.SelfDefense.Value || ShootsOnHisWay()))
         {
             AimAtTarget(false);
             bool overWall = Cover == null || Cover.Kind != CoverKind.Low || !GunHitsCover(now);
             _wantFire = Settled(now, 0.15f) && overWall && BurstAllows(now, false);
+            if (!overWall) _held = Held.Cover;
+        }
+
+        // Not into something right in front of its gun. (At its cover GunHitsCover sees to that.)
+        if (_wantFire && Visible && (Cover == null || State == Tac.MoveToCover) && GunShut(now))
+        {
+            _wantFire = false;
+            _held = Held.Cover;
         }
 
         // A shotgun does nothing at range: hold the trigger until the target is within reach.
@@ -407,6 +446,9 @@ internal sealed partial class TacSoldier
             _shuffleLeft -= step;
             if (_shuffleLeft <= 0f && Cover != null) Cover.PeekPos = Feet; // this spot's peek is right here from now on
         }
+
+        Acrobatics(now, me);
+        HoldGun(now);
     }
 
     // ------------------------------------------------------------------ up and down
@@ -443,7 +485,7 @@ internal sealed partial class TacSoldier
     {
         if (!anim.isActiveAndEnabled) return;
         int state = Animator.StringToHash(down ? AnimCrouch : AnimStand);
-        if (anim.layerCount > BodyLayer && anim.HasState(BodyLayer, state))
+        if (anim.layerCount > BodyLayer && Engine.HasState(anim, BodyLayer, state))
             anim.CrossFadeInFixedTime(state, time, BodyLayer);
         else
             Util.InfoOnce("rise-state", $"[{Label}] has another animator: it gets up as slowly as the game has it.");
@@ -521,6 +563,13 @@ internal sealed partial class TacSoldier
     public bool AllowGameFire()
     {
         if (W == null || _handsOff) return Allies.LetGameFire(Ec);
+        if (Blade && _wantFire)
+        {
+            // Its blow: to the game a shot (nothing comes out), and the "reload" after it.
+            Ec.reactionTimer = 0f;
+            Moves.PointGun(this);
+            return true;
+        }
         if (_wantFire)
         {
             // The game waits out a 0.7 s "reaction" before every first shot, but only counts it down while this code
@@ -534,6 +583,7 @@ internal sealed partial class TacSoldier
             else if (Ec.raiseTimer < 1f) _blockLowered += dt;
             else if (!Ec.canshoot) _blockAlign += dt;
             else if (Util.Alive(Gun) && Gun.ShotTimer > 0f) _blockCycling += dt;
+            _held = friendly ? Held.Mate : Ec.raiseTimer < 1f ? Held.Raising : !Ec.canshoot ? Held.Turning : Held.Firing;
             // The game fires along Shoot.shootDirection, last set at the end of the previous frame: point it at this
             // frame's aim point first, so the bullet goes where the soldier aims now, not where it aimed a frame ago.
             Moves.PointGun(this);
@@ -546,6 +596,7 @@ internal sealed partial class TacSoldier
                 if (Self.Line.Hold(Self, Gun, from, Gun.shootDirection, Squad?.Target?.Raw, Visible))
                 {
                     _blockMate += dt;
+                    _held = Held.Mate;
                     Gun.releaseTrigger();
                     return false;
                 }
@@ -578,7 +629,32 @@ internal sealed partial class TacSoldier
         if (_hasDest) Ec.goToPosition = _dest;
         Ec.speedMode = speed;
         Ec.lookAtTarger = _look;
-        TellHeights(now);
+        if (Visible)
+        {
+            TurnBody();
+            TurnGun();
+            if (Agile) Acro.Spent.Sees(_held, Time.deltaTime);
+        }
+        if (Acro is not { Busy: true }) TellHeights(now);
+    }
+
+    /// <summary>Degrees it looks to the side of its body before that turns along.</summary>
+    private const float TurnFrom = 15f;
+    private float _turnedAt = -9f;
+
+    /// <summary>
+    /// While it stands still, the game leaves its body as it is until it looks 70 degrees past it (BackTwistValue). The gun goes
+    /// straight to where it aims while the body faces there to within 25 (Moves.PointGun). In between it only turned after you, always
+    /// a little late: a metre behind you at a walk, two at a run. So the body turns along while it sees you, as the game does it for
+    /// one on the move.
+    /// </summary>
+    private void TurnBody()
+    {
+        var to = Util.Flat(_look - Tr.position);
+        if (to.sqrMagnitude < 0.25f || Vector3.Angle(Util.Flat(Tr.forward), to) <= TurnFrom) return;
+        Ec.YRotation = Quaternion.LookRotation(to).eulerAngles.y; // 0 to 360, as the game compares it
+        if (_speed == 0 && Time.time - _turnedAt > 1f) Stats.Turns++;
+        _turnedAt = Time.time;
     }
 
     /// <summary>Before the game's update: while the squad holds after losing the target, keep it in its attack state.</summary>
@@ -592,8 +668,9 @@ internal sealed partial class TacSoldier
             Ec.AttackTimer = 5f;
         // After a hit the game lowers the gun and raises it again at 1.5 per second (0.67 s) before it will fire:
         // trained shooters get back on target twice as fast.
+        // (The CIA agent far quicker in his moves: he shoots in them, and a side step is over in 0.3 s.)
         if (Ec.HurtTimer <= 0f && Ec.raiseTimer < 1f && Ec.suspicionLevel >= 0.6f)
-            Ec.raiseTimer = Mathf.Min(1f, Ec.raiseTimer + Time.deltaTime * 1.5f);
+            Ec.raiseTimer = Mathf.Min(1f, Ec.raiseTimer + Time.deltaTime * (Acro is { Busy: true } ? 6.5f : 1.5f));
     }
 
     // ------------------------------------------------------------------ states
@@ -645,12 +722,18 @@ internal sealed partial class TacSoldier
                 // A bound across open ground: now look for cover from here.
                 FreeCover();
                 Go(Tac.Engage, now);
+                if (Agile)
+                {
+                    Search(CoverMode.Hold, true);
+                    _query.Within = Dist + 2f; // not back to where he came from
+                }
             }
             else if (_reloadAfterMove) Go(Tac.Reload, now);
             else
             {
                 Go(Tac.InCover, now);
-                _hideUntil = now + Util.Rand(0.15f, 0.5f);
+                // The CIA agent takes a breath before he looks round the corner when he has just got out of the way.
+                _hideUntil = now + (Acro != null && now - Mathf.Max(Acro.HidAt, _onHisWay) < 2f ? Util.Rand(0.3f, 0.7f) : Util.Rand(0.15f, 0.5f));
             }
         }
         else if (Stuck(now))
@@ -686,7 +769,7 @@ internal sealed partial class TacSoldier
             if (!CrouchInsteadOfLeaving()) Relocate("exposed", SafeMode(), true);
             return;
         }
-        if (SuppressUntil > now && Cover.CanShoot && PinTier < 3 && Squad.TargetUp)
+        if (SuppressUntil > now && Cover.CanShoot && HeldDown < 3 && Squad.TargetUp)
         {
             Go(Tac.Suppress, now);
             return;
@@ -697,6 +780,7 @@ internal sealed partial class TacSoldier
             if (_query == null) Search(CoverMode.Lkp, false);
             return;
         }
+        if (Restless(now, Feet)) return;
         // Behind cover nobody may see the target: it's still probably where it was for a few seconds, so keep peeking.
         if (Squad.LostFor > 6f && !Visible)
         {
@@ -719,14 +803,14 @@ internal sealed partial class TacSoldier
         if (now >= _hideUntil && Cover.CanShoot)
         {
             // Pinned down hard: it stays down until the fire lets up.
-            if (PinTier >= 3)
+            if (HeldDown >= 3)
             {
                 Stats.PeeksSkipped++;
                 _hideUntil = now + Util.Rand(0.4f, 0.8f);
                 return;
             }
             Go(Tac.Peek, now);
-            _peekUntil = now + Plugin.PeekTime.Value * Util.Rand(0.7f, 1.3f) * (PinTier >= 2 ? 0.65f : 1f);
+            _peekUntil = now + Plugin.PeekTime.Value * Util.Rand(0.7f, 1.3f) * (HeldDown >= 2 ? 0.65f : 1f);
         }
     }
 
@@ -737,7 +821,7 @@ internal sealed partial class TacSoldier
             Go(Tac.Engage, now);
             return;
         }
-        if (PinTier >= 3)
+        if (HeldDown >= 3)
         {
             Duck(now, 1.2f); // the fire got too heavy: back down
             return;
@@ -756,6 +840,14 @@ internal sealed partial class TacSoldier
             Duck(now, 1.6f);
             return;
         }
+        if (Agile && _peekShots == 0 && _peekSaw > DudAfter)
+        {
+            // He sees you all the time and doesn't get to fire, whatever the reason: he looks for another place.
+            Acro.Spent.Dud();
+            Duck(now, 0.5f);
+            _blindPeeks = 2;
+            return;
+        }
         // Not seeing the target soon after peeking: back down (leaning out takes a moment longer, crouched longer still).
         float give = Cover.LeanSide == Vector3.zero ? 0.9f : 1.3f + (_leanLow ? LowLean : 0f);
         // Longer while you look elsewhere, shorter once you look this way.
@@ -764,18 +856,21 @@ internal sealed partial class TacSoldier
 
     private void Suppress(float now)
     {
-        if (Cover == null || now > SuppressUntil || PinTier >= 3 || !Squad.TargetUp)
+        if (Cover == null || now > SuppressUntil || HeldDown >= 3 || !Squad.TargetUp)
         {
-            Duck(now, PinTier >= 3 ? 1.2f : 0.6f);
+            Duck(now, HeldDown >= 3 ? 1.2f : 0.6f);
             return;
         }
         StandAtPeek(now);
         AimAtTarget(true);
         if (_leanOut) FitCorner(now);
-        _wantFire = Settled(now, 0.25f) && GunClear(now) && BurstAllows(now, true) && AmmoFrac > 0.12f;
-        if (_peekShots == 0 && _blockCover > 1.2f)
+        Stats.CoverSeconds += Time.deltaTime;
+        _wantFire = Settled(now, 0.25f) && GunClear(now) && GetsThere(now) && BurstAllows(now, true) && AmmoFrac > 0.12f;
+        bool wall = _blockWall > 1.2f && now - LastShotAt > 1.2f;
+        if (wall) Stats.CoverWalls++;
+        if (wall || (_peekShots == 0 && _blockCover > 1.2f))
         {
-            // Its own cover is in the way from here: no use standing there. Somebody else can do it.
+            // Its own cover or another wall is in the way from here: no use standing there. Somebody else can do it.
             _noSuppressUntil = now + 12f;
             SuppressUntil = 0f;
             Duck(now, 0.6f);
@@ -793,6 +888,30 @@ internal sealed partial class TacSoldier
     {
         if (!GunHitsCover(now)) return true;
         _blockCover += Time.deltaTime;
+        _held = Held.Cover;
+        return false;
+    }
+
+    private float _nextWallCheck;
+    private bool _wallBefore;
+
+    /// <summary>
+    /// Covering fire at a place it doesn't see: does the shot get there, or at least to the cover right in front of it (4 m)?
+    /// Not if it would only hit a wall long before that. (The time it doesn't goes to the log.)
+    /// </summary>
+    private bool GetsThere(float now)
+    {
+        if (Visible) return true;
+        var mz = Util.Alive(Gun) ? Gun.muzzle : null;
+        if (now >= _nextWallCheck && Util.Alive(mz) && Rays.Spend(1))
+        {
+            _nextWallCheck = now + 0.15f;
+            var from = mz.position;
+            _wallBefore = Rays.Blocked(from, _look, out float free) && Vector3.Distance(from, _look) - free > 4f;
+        }
+        if (!_wallBefore) return true;
+        _blockWall += Time.deltaTime;
+        _held = Held.Cover;
         return false;
     }
 
@@ -800,12 +919,14 @@ internal sealed partial class TacSoldier
     {
         bool inCover = Cover != null && Util.FlatDist(me, Cover.Pos) < 1.1f;
         if (inCover) BackToCover(true);
+        else if (OnTheRun && Cover != null) MoveTo(Cover.Pos, 3); // the CIA agent, on his way out of your sight
         else Stay(me, false);
         if (!Util.Alive(Gun))
         {
             Go(Tac.Engage, now);
             return;
         }
+        if (Acro is { Now: AgentMove.Roll }) return; // once he's back on his feet
         if (!_reloadStarted)
         {
             _reloadStarted = true;
@@ -875,7 +996,7 @@ internal sealed partial class TacSoldier
         if (Plugin.UseCover.Value && _query == null && now >= _nextRetry)
         {
             // Pinned down in the open: get into cover, quick.
-            bool pinned = PinTier >= 3;
+            bool pinned = HeldDown >= 3;
             _nextRetry = now + (pinned ? 2f : 3f);
             if (pinned) Plugin.Decision($"[{Label}] pinned down in the open: running for cover");
             Search(pinned ? CoverMode.Hold : ModeForDistance(), pinned);
@@ -908,14 +1029,15 @@ internal sealed partial class TacSoldier
             if (_query == null) Search(CoverMode.Lkp, false);
             return;
         }
-        if (Visible && Cover != null && Cover.CanShoot && PinTier < 3)
+        if (Restless(now, me)) return;
+        if (Visible && Cover != null && Cover.CanShoot && HeldDown < 3)
         {
             Go(Tac.Peek, now);
             _peekUntil = now + Plugin.PeekTime.Value;
             return;
         }
         // Now and then take a careful look over or round the cover.
-        if (Cover != null && Cover.CanShoot && now >= _nextLookout && now - _stateSince > 1.5f && PinTier < 3)
+        if (Cover != null && Cover.CanShoot && now >= _nextLookout && now - _stateSince > 1.5f && HeldDown < 3)
         {
             _nextLookout = now + Util.Rand(1.5f, 3f);
             Go(Tac.Peek, now);
@@ -938,7 +1060,9 @@ internal sealed partial class TacSoldier
             Aim.Reset(now);
             _peekShots = 0;
             _peekSaw = 0f;
-            _wantTime = _blockFriendly = _blockLowered = _blockAlign = _blockCycling = _blockMate = _blockCover = 0f;
+            _wantTime = _blockFriendly = _blockLowered = _blockAlign = _blockCycling = _blockMate = _blockCover = _blockWall = 0f;
+            _wallBefore = false;
+            _nextWallCheck = 0f;
             _gunBlocked = Cover != null && Cover.Kind == CoverKind.Low; // until it's up and its gun is over the wall
             _nextGunCheck = 0f;
             _lookAwayExtra = 0f;
@@ -958,6 +1082,7 @@ internal sealed partial class TacSoldier
             _reloadStarted = false;
             _reloadAfterMove = false;
         }
+        if (s == Tac.Suppress) Stats.Covers++;
         if (s == Tac.Hold) _nextLookout = now + Util.Rand(1.5f, 3f);
         if (s == Tac.Skirmish) _nextSkirmish = 0f;
     }
@@ -965,10 +1090,10 @@ internal sealed partial class TacSoldier
     private void Duck(float now, float factor)
     {
         // Peeking and not seeing a target the squad can see, or only with its own cover in front of its gun: this spot
-        // doesn't work (counted for InCover).
+        // doesn't work (counted for InCover). For the CIA agent also if he saw it for a while and didn't get to fire.
         if (State == Tac.Peek)
         {
-            if (_peekSaw > 0.05f && (_peekShots > 0 || _blockCover < 0.6f)) _blindPeeks = 0;
+            if (_peekSaw > 0.05f && (_peekShots > 0 || (_blockCover < 0.6f && !(Agile && _peekSaw > 0.4f)))) _blindPeeks = 0;
             else if (Squad != null && Squad.InContact) _blindPeeks++;
         }
         // Most of the peek spent waiting for a squadmate to get out of the line: twice in a row = find another spot.
@@ -983,6 +1108,7 @@ internal sealed partial class TacSoldier
                             $"(held by: a squadmate in its line of fire {_blockMate:0.0} s" +
                             (_blockMate > 0f && Self?.Line.Who != null ? $" ({Self.Line.Who.Label}, {Self.Line.Along:0} m out)" : "") +
                             (_blockCover > 0f ? $", its own cover {_blockCover:0.0} s" : "") +
+                            (_blockWall > 0f ? $", a wall long before that place {_blockWall:0.0} s" : "") +
                             $", the game's friendly check {_blockFriendly:0.0} s, gun lowered {_blockLowered:0.0} s, " +
                             $"not lined up {_blockAlign:0.0} s, gun cycling {_blockCycling:0.0} s)" +
                             (_missCount > 0 ? $", bullets passed {_missSum / _missCount:0.00} m from the chest on average" : "") +
@@ -1008,8 +1134,10 @@ internal sealed partial class TacSoldier
             if (_duckedEarly) Stats.EarlyDucks++;
         }
         Go(Tac.InCover, now);
-        float pressure = PinTier >= 2 ? 2f : Ec.suppressionTimer > 0f || now - DamagedAt < 2f ? 1.6f : 1f;
-        _hideUntil = now + Plugin.HideTime.Value * Util.Rand(0.7f, 1.4f) * factor * pressure;
+        float pressure = HeldDown >= 2 ? 2f : Ec.suppressionTimer > 0f || now - DamagedAt < 2f ? 1.6f : 1f;
+        float hide = factor * pressure;
+        if (Agile) hide = BackFor * Mathf.Min(hide, 1.5f);
+        _hideUntil = now + Plugin.HideTime.Value * Util.Rand(0.7f, 1.4f) * hide;
     }
 
     private void Stay(Vector3 at, bool crouch)
@@ -1036,7 +1164,7 @@ internal sealed partial class TacSoldier
     /// </summary>
     private void BackToCover(bool crouch)
     {
-        if (Arrived(Cover.Pos, 0.3f)) Stay(Cover.Pos, crouch && (Cover.Kind == CoverKind.Low || _crouchHere || PinTier >= 3));
+        if (Arrived(Cover.Pos, 0.3f)) Stay(Cover.Pos, crouch && (Cover.Kind == CoverKind.Low || _crouchHere || HeldDown >= 3));
         else MoveTo(Cover.Pos, 2);
     }
 
@@ -1094,8 +1222,8 @@ internal sealed partial class TacSoldier
         var vel = Vector3.zero;
         if (Visible && tgt != null)
         {
-            bool headshot = W.Class == WClass.Sniper && Time.time - Aim.Since > 1.5f && Util.Flat(tgt.Velocity).magnitude < 1f;
-            basePoint = tgt.Predict(headshot ? tgt.Head : tgt.Center, Plugin.TrackingDelay.Value, Plugin.LeadTargets.Value);
+            bool neck = W.Class == WClass.Sniper && Time.time - Aim.Since > 1.5f && Util.Flat(tgt.Velocity).magnitude < 1f;
+            basePoint = tgt.Predict(HeadOnly ? tgt.Head : neck ? tgt.Neck : tgt.Center, Plugin.TrackingDelay.Value * W.Handling.Late(Dist));
             vel = tgt.Velocity;
         }
         // Out of sight: the corner it would come round (covering fire only when that's near where it was last seen),
@@ -1111,11 +1239,21 @@ internal sealed partial class TacSoldier
         need /= Mathf.Sqrt(Mathf.Max(0.2f, Plugin.AimSkill.Value));
         need *= PinMeter.SettleMul[PinTier]; // pinned down: slower to get on target
         need *= SettleScale;                  // up close: quicker
-        return now - Aim.Since >= need;
+        if (now - Aim.Since >= need) return true;
+        _held = Held.Aim;
+        return false;
     }
+
+    /// <summary>When it last wanted to fire, had it been its turn or not.</summary>
+    private float _burstAsked = -9f;
 
     private bool BurstAllows(float now, bool suppress)
     {
+        _held = Held.Pause;
+        // A burst that was cut short (you were gone, it was hit or had to reload) is over, and so is the pause after it. Else its
+        // time is up when it sees you again, and it begins with that pause: in a short look round a corner that was often all it did.
+        if (_bursting && now - _burstAsked >= W.PauseMin) _bursting = false;
+        _burstAsked = now;
         if (now < _pauseEnd) return false;
         if (W.Semi)
         {
@@ -1156,8 +1294,13 @@ internal sealed partial class TacSoldier
         {
             _burstShots += _lastAmmo - a;
             _peekShots += _lastAmmo - a;
+            Acro?.Spent.Shot(_lastAmmo - a);
             if (W.Semi) _semiNext = now + Util.Rand(W.SemiMin, W.SemiMax);
-            if (State == Tac.Suppress && UseCorner && Corner.FireOk) Stats.CornerShots += _lastAmmo - a;
+            if (State == Tac.Suppress)
+            {
+                Stats.CoverShots += _lastAmmo - a;
+                if (UseCorner && Corner.FireOk) Stats.CornerShots += _lastAmmo - a;
+            }
             LastShotAt = now;
         }
         _lastAmmo = a;
@@ -1169,15 +1312,16 @@ internal sealed partial class TacSoldier
         var tgt = Squad.Target;
         if (tgt == null || !tgt.Alive)
         {
-            Visible = false;
+            Visible = HeadOnly = false;
             _nextVis = now + 0.3f;
             return;
         }
         if (!Rays.Spend(2)) return;
-        float interval = State is Tac.Peek or Tac.Suppress or Tac.Skirmish or Tac.Engage ? 0.12f : 0.3f;
+        float interval = State is Tac.Peek or Tac.Suppress or Tac.Skirmish or Tac.Engage || Acro is { Busy: true } ? 0.12f : 0.3f;
         _nextVis = now + interval * Util.Rand(0.8f, 1.25f);
         var eye = Eye();
-        bool los = Rays.Clear(eye, tgt.Center, tgt.Root, Tr) || Rays.Clear(eye, tgt.Head, tgt.Root, Tr);
+        bool chest = Rays.Clear(eye, tgt.Center, tgt.Root, Tr);
+        bool los = chest || Rays.Clear(eye, tgt.Head, tgt.Root, Tr);
         // Respect the game's stealth: once the squad has lost you for a while, a clear line of sight only counts again
         // when the game's own senses (light, distance, view cone) perceive you, or you're within arm's reach.
         // [Stealth]: for the player a clear line isn't enough by itself any more. While the squad was in contact it used to
@@ -1191,18 +1335,27 @@ internal sealed partial class TacSoldier
             Aim.Reset(now);
             _visSince = now;
             // Came round the very corner it was holding: it's already on target.
-            _preAimed = Plugin.CornerAim.Value && Corner.CaughtAt(this, tgt.Feet, now);
+            _preAimed = Corner.CaughtAt(this, tgt.Feet, now);
             if (_preAimed)
             {
                 Aim.Since -= 0.45f;
                 Stats.PreAimed++;
             }
         }
+        bool again = vis && !Visible, wasHead = HeadOnly;
         Visible = vis;
+        HeadOnly = vis && !chest;
+        if (HeadOnly && !wasHead) Stats.HeadLooks++;
         if (vis)
         {
             LastSaw = now;
             Squad.ReportContact();
+            if (again && Agile)
+            {
+                // The CIA agent may jump in this very frame: by where you are, not by where you were last seen.
+                Squad.Refresh(true);
+                Dist = Util.FlatDist(Feet, Squad.ThreatFeet);
+            }
         }
     }
 
@@ -1263,7 +1416,7 @@ internal sealed partial class TacSoldier
             // Pinned down: nobody moves up under fire.
             if (Calm && Squad.MayMove(this)) Relocate($"too far ({Dist:0} m, wants {b})", CoverMode.Advance, false);
         }
-        else if (!Cover.CanShoot && Squad.InContact && now - _stateSince > 3f && PinTier < 3 && Squad.MayMove(this))
+        else if (!Cover.CanShoot && Squad.InContact && now - _stateSince > 3f && HeldDown < 3 && Squad.MayMove(this))
             Relocate("no line of fire from here", CoverMode.Hold, false);
     }
 
@@ -1288,18 +1441,55 @@ internal sealed partial class TacSoldier
         Search(mode, urgent);
     }
 
-    private void Search(CoverMode mode, bool urgent)
+    private void Search(CoverMode mode, bool urgent, Vector3? from = null)
     {
         if (_query != null) _query.Cancelled = true;
         _queryMode = mode;
-        _query = CoverSearch.Start(this, mode, urgent);
+        _query = CoverSearch.Start(this, mode, urgent, from);
     }
+
+    /// <summary>
+    /// The CIA agent is getting behind something (a dive or a side step): that's his cover from now on, so he stays there and fights
+    /// from it instead of walking back out. If it's no good as one, he looks for the next best from there. Reloading, he goes on with
+    /// that.
+    /// </summary>
+    private void CoverAt(Vector3 spot)
+    {
+        if (!Plugin.UseCover.Value) return;
+        _flankOrdered = _lkpOrdered = false;
+        var c = CoverSearch.At(this, spot);
+        if (c == null && CloserIn(spot, out var closer)) c = CoverSearch.At(this, closer);
+        Plugin.Decision($"[{Label}] gets behind something: {(c != null ? $"his cover from now on is {c}" : "not good enough as cover, looking around from there")}");
+        if (c == null)
+        {
+            if (State != Tac.Reload) Search(_reloadAfterMove ? CoverMode.Reload : CoverMode.Hold, true, spot);
+            return;
+        }
+        if (_query != null)
+        {
+            _query.Cancelled = true;
+            _query = null;
+        }
+        _queryMode = CoverMode.Hold;
+        TakeCover(c);
+        _relocateCooldown = Time.time + DiveStay; // not off again right away because it's too close to you or has no line of fire
+        _moveUrgent = true;
+        if (State != Tac.Reload) Go(Tac.MoveToCover, Time.time);
+    }
+
+    /// <summary>He'd stand behind low cover instead of crouching there, so it doesn't hide him.</summary>
+    public bool StaysUp => _closeStand || !CanCrouch || !Plugin.CrouchInCover.Value;
 
     /// <summary>A cover search finished (null = nothing usable).</summary>
     public void OnCover(CoverQuery q, CoverPoint c)
     {
         if (q != _query) return;
         _query = null;
+        if (Blade)
+        {
+            BladeCover(c);
+            return;
+        }
         float now = Time.time;
         if (c == null)
         {
@@ -1321,12 +1511,23 @@ internal sealed partial class TacSoldier
             }
             // Pushers that can't get closer from cover to cover cross the open ground in a bound (covered).
             // A shotgunner with a pistol doesn't cross open ground: it stays in its cover and uses the pistol (Sidearm).
-            if (_queryMode == CoverMode.Advance && Aggressive && RoleW == null && Squad.InContact && Dist > CurrentBand.Max && TryBound(now))
+            if (_queryMode == CoverMode.Advance && Aggressive && RoleW == null && Squad.InContact && Dist > Weapons.BandFor(W, Squad, Dist, Aggressive).Max && TryBound(now))
                 return;
+            if (Agile && _queryMode == CoverMode.Advance && State == Tac.Engage)
+            {
+                Search(CoverMode.Hold, true); // nothing nearer to you: then any cover will do
+                return;
+            }
             if (_queryMode == CoverMode.Advance && RoleW != null)
                 Plugin.Decision($"[{Label}] no cover closer in: stays put with its pistol");
             if (State == Tac.Engage || Cover == null)
             {
+                Go(Tac.Skirmish, now);
+                _nextRetry = now + 3f;
+            }
+            else if (Agile && !Cover.CanShoot && Squad.InContact)
+            {
+                FreeCover(); // nowhere near to shoot from: he comes out from behind there
                 Go(Tac.Skirmish, now);
                 _nextRetry = now + 3f;
             }
@@ -1491,7 +1692,7 @@ internal sealed partial class TacSoldier
 
     // ------------------------------------------------------------------ grenades
 
-    public int GrenadesLeft => Mathf.Max(0, Plugin.GrenadesPerEnemy.Value - _kit.GrenadesThrown);
+    public int GrenadesLeft => Mathf.Max(0, (Self is { Grenades: > 0 } n ? n.Grenades : Plugin.GrenadesPerEnemy.Value) - _kit.GrenadesThrown);
     public float NadeFailedAt = -999f;
     /// <summary>Why the last grenade order was turned down for its own side's safety (null = it wasn't).</summary>
     public string NadeWhyNot;
@@ -1506,9 +1707,10 @@ internal sealed partial class TacSoldier
     /// </summary>
     private void AvoidGrenades(float now, Vector3 me)
     {
-        if (!Grenades.AnyLive || !Plugin.AvoidFriendlyFire.Value) return;
+        if (!Grenades.AnyLive) return;
         var self = Self;
-        if (Grenades.Danger(self, me, out var c, out int id))
+        if (!Plugin.AvoidFriendlyFire.Value && self.Grenades <= 0) return;
+        if (Grenades.Danger(self, me, out var c, out int id, NadeSpace))
         {
             if (id != _fleeNade || now >= _nextFlee)
             {
@@ -1523,9 +1725,10 @@ internal sealed partial class TacSoldier
             _stuckSince = -1f;
             return;
         }
-        if (_hasDest && _speed > 0 && Util.FlatDist(_dest, me) > 0.5f && Grenades.Near(self, _dest))
+        if (_hasDest && _speed > 0 && Util.FlatDist(_dest, me) > 0.5f && Grenades.Near(self, _dest, NadeSpace))
         {
-            Stay(me, false);
+            if (Blade) Sidle(now, me, 3.5f); // (he doesn't stand about in the open for it)
+            else Stay(me, false);
             _stuckSince = -1f;
         }
     }
@@ -1550,7 +1753,7 @@ internal sealed partial class TacSoldier
         return edge.position;
     }
 
-    public bool CanThrow => Usable && W != null && _query == null && !_flankOrdered && PinTier < 3 && !Immobile &&
+    public bool CanThrow => Usable && W != null && _query == null && !_flankOrdered && HeldDown < 3 && !Immobile &&
                             (State is Tac.InCover or Tac.Hold or Tac.Peek or Tac.Suppress or Tac.Engage or Tac.Skirmish) &&
                             GrenadesLeft > 0;
 
@@ -1621,7 +1824,7 @@ internal sealed partial class TacSoldier
             Duck(now, 1.2f); // hit while winding up: keep the grenade
             return;
         }
-        if (now - _stateSince < RiseTime) return; // up, turned, arm back
+        if (now - _stateSince < RiseTime || Acro is { Busy: true }) return; // up, turned, arm back
         // Someone of its own side got near the spot while it wound up: keep the grenade.
         if (Plugin.AvoidFriendlyFire.Value && Allies.BlastWouldHit(Self, _nadeTarget, Grenades.SafeDistance, out string who))
         {
@@ -1677,7 +1880,7 @@ internal sealed partial class TacSoldier
         string cover = Cover == null ? "no cover" : Cover.Kind == CoverKind.Low ? "low cover" : "full cover";
         string ammo = Util.Alive(Gun) ? $"{Gun.CurrentAmmoCount}/{Gun.AmmoCount}" : "-";
         string space = Squad == null ? "" : Squad.Cqb ? $"CQB {Squad.Space:0}m" : $"open {Squad.Space:0}m";
-        return $"{W?.Class.ToString() ?? "?"} · {Role}\n{State}{(LeanAmount > 0.5f ? " (leaning)" : "")} · {cover}{(Visible ? " · sees you" : "")}" +
+        return $"{W?.Class.ToString() ?? "?"} · {Role}\n{State}{(State == Tac.Blade ? $" ({Duel})" : "")}{(LeanAmount > 0.5f ? " (leaning)" : Acro is { Busy: true } ? $" ({Acro.Now})" : "")} · {cover}{(Visible ? " · sees you" : "")}" +
                $"{(PinTier > 0 ? $" · pinned {PinMeter.Names[PinTier]}" : "")}{(UseCorner ? " · watching a corner" : "")}" +
                $"{(Watched ? " · you're looking" : "")}{(Aggressive ? " · aggressive" : NeverPushes ? " · holds" : "")}\n" +
                $"{Dist:0} m (wants {CurrentBand}) · {space} · {ammo}";

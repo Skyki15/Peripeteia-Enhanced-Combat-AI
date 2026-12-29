@@ -15,7 +15,7 @@ internal static class Moves
     private static readonly HashSet<string> Done = new();
 
     /// <summary>EnemyController.Update postfix: the game has set agent.speed from speedMode; raise it where wanted.</summary>
-    public static void AfterUpdate(EnemyController ec, TacSoldier s)
+    public static void AfterUpdate(EnemyController ec, TacSoldier s, Npc n)
     {
         var agent = ec.agent;
         if (!Util.Alive(agent) || !agent.isActiveAndEnabled) return;
@@ -24,7 +24,7 @@ internal static class Moves
         int mode = ec.speedMode;
         float want = -1f;
         if (mode == 3 && Plugin.SprintSpeed.Value > 0f && (s != null || Plugin.AllEnemiesRun.Value))
-            want = Mathf.Max(ec.agentSpeed, Plugin.SprintSpeed.Value);
+            want = Mathf.Max(ec.agentSpeed, n.TopSpeed > 0f ? Mathf.Min(n.TopSpeed, Plugin.SprintSpeed.Value) : Plugin.SprintSpeed.Value);
         else if (mode == 2 && s != null && Plugin.CombatMoveSpeed.Value > 0f)
             want = Plugin.CombatMoveSpeed.Value;
         if (want > 0f && ec.agentSpeed > 0.01f && Mathf.Abs(agent.speed - want) > 0.01f) agent.speed = want;
@@ -92,7 +92,7 @@ internal static class Moves
 
     /// <summary>
     /// The game points the gun along the body's look, which turns toward the aim point with a lag (measured: it added
-    /// about a quarter of the miss at 30 m). Once the body faces the aim point to within 25 degrees, the gun's own aim
+    /// about a quarter of the miss at 30 m). Once the body or its look faces the aim point to within 25 degrees, the gun's own aim
     /// point (Shoot.shootDirection, used by the shots and the arm IK) goes straight to where the soldier aims. Called
     /// after the game's update (for the arms) and right before the game fires (so the shot uses this frame's aim).
     /// </summary>
@@ -103,7 +103,7 @@ internal static class Moves
         var to = Util.Flat(look - s.Tr.position);
         var fwd = Util.Flat(s.Tr.forward);
         if (to.sqrMagnitude < 0.25f || fwd.sqrMagnitude < 1e-4f) return;
-        if (Vector3.Angle(fwd, to) > 25f) return;
+        if (Vector3.Angle(fwd, to) > 25f && Vector3.Angle(Util.Flat(s.Ec.lookrot * Vector3.forward), to) > 25f) return;
         s.Gun.shootDirection = look;
     }
 

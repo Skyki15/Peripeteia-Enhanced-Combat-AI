@@ -18,7 +18,7 @@ internal sealed class Walker
     public Npc N;
     /// <summary>Where it's going: an empty object that is moved from place to place. Its route is this one, twice.</summary>
     public Transform Goal;
-    public Il2CppReferenceArray<Transform> Route, Own;
+    public Il2CppReferenceArray<Transform> Route;
     /// <summary>The place it's at, on its way to, came from, and one it couldn't get to.</summary>
     public int At = -1, To = -1, Prev = -1, Avoid = -1;
     /// <summary>EnemyController.NodeNumber as last seen: the game counts it on when the enemy arrives.</summary>
@@ -29,7 +29,7 @@ internal sealed class Walker
 }
 
 /// <summary>
-/// [Arena] Patrol: enemies in the arena walk around while they haven't noticed anything.
+/// Enemies in the arena walk around while they haven't noticed anything.
 ///
 /// The arena's spawner (ArenaModeSpawning) gives them no patrol points. The game then makes the place an enemy comes in at
 /// its only one, and one with a single point stands there until it notices something. What got them moving all the same was a
@@ -86,7 +86,6 @@ internal static class Patrol
             _looks = _tries = _set = _told = _reached = _cutShort = _gaveUp = 0;
             _nextLook = now;
         }
-        if (!Plugin.ArenaPatrol.Value) return;
         if (_ready)
         {
             if (now >= _nextSummary) Summary(now);
@@ -277,11 +276,6 @@ internal static class Patrol
     {
         if (!_ready) return;
         var w = n.Walk;
-        if (!Plugin.ArenaPatrol.Value)
-        {
-            if (w != null) Release(w);
-            return;
-        }
         var st = ec.status;
         bool calm = s == null && ec.suspicionLevel <= Uneasy &&
                     (st is EnemyController.AIStatus.standing or EnemyController.AIStatus.patrolling ||
@@ -443,7 +437,6 @@ internal static class Patrol
         {
             // Two points make the game patrol. They're the same one, so that it's here where the next place is chosen: on
             // arrival the game only counts NodeNumber on. A save stores that number and nothing else of a route like this.
-            if (route != null && !Mine(route)) w.Own ??= route;
             w.Route = new Il2CppReferenceArray<Transform>(new[] { w.Goal, w.Goal });
             ec.NodeNumber = 0;
             ec.PatrolNodes = w.Route;
@@ -480,17 +473,6 @@ internal static class Patrol
             Plugin.L.LogInfo($"[patrol] '{w.N.Label}' gives up on a place {Vector3.Distance(w.N.Feet, Places[w.To].Pos):0} m away ({why}) and goes elsewhere.");
         w.Avoid = w.To;
         w.To = w.At = w.Prev = -1;
-    }
-
-    /// <summary>The setting was switched off: back to the place the game gave it.</summary>
-    private static void Release(Walker w)
-    {
-        w.N.Walk = null;
-        var ec = w.Ec;
-        ec.NodeNumber = 0;
-        if (Util.Alive(ec.homeNode)) ec.RestoreHomeNode(); // the game's own, for a loaded save
-        else if (w.Own != null) ec.PatrolNodes = w.Own;
-        if (ec.status == EnemyController.AIStatus.patrolling || w.Looking) ec.status = EnemyController.AIStatus.standing;
     }
 
     // ------------------------------------------------------------------ log

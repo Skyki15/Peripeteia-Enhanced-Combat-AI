@@ -13,7 +13,12 @@ internal enum CoverKind
     Full,
 }
 
-internal enum CoverMode { Hold, Advance, Retreat, Flank, Reload, Lkp }
+internal enum CoverMode
+{
+    Hold, Advance, Retreat, Flank, Reload, Lkp,
+    /// <summary>The next hiding place on the way to the target, for one who has to get right up to it (a blade).</summary>
+    Approach,
+}
 
 internal sealed class CoverPoint
 {
@@ -39,6 +44,8 @@ internal sealed class CoverPoint
     public bool BodyShows;
     /// <summary>How it leans there: LeanGeom.Right (the gun side, standing), Left or LeftCrouched.</summary>
     public int LeanWay;
+    /// <summary>Approach: how far it is from there to the target, along the ground.</summary>
+    public float Left;
     /// <summary>How far its peek spot has been moved out because the gun hit the corner (metres).</summary>
     public float Nudged;
 
@@ -73,7 +80,10 @@ internal static class BodyHeights
     public const float Hide = 0.745f;
     /// <summary>What has to be hidden of a standing one: its head, up to the top.</summary>
     public const float Top = 1.85f;
-    /// <summary>The highest wall a standing one shoots over (its gun is a little higher, how much depends on the gun).</summary>
+    /// <summary>
+    /// The highest wall a standing one is sent behind to shoot over it. That's with the gun as low as the game has it; aiming, it's
+    /// about 0.25 m higher (Posture).
+    /// </summary>
     public const float Shoot = 1.35f;
 }
 
@@ -94,7 +104,7 @@ internal static class LeanGeom
     public const int Right = 0, Left = 1, LeftCrouched = 2;
     private static readonly string[] Names = { "right", "left", "left crouched" };
     public static readonly float[] HeadOut = { 0.22f, 0.26f, 0.53f }, HeadUp = { 1.58f, 1.56f, 0.73f };
-    public static readonly float[] GunOut = { 0.25f, 0.08f, 0.30f }, GunUp = { 1.34f, 1.43f, 0.70f };
+    public static readonly float[] GunOut = { 0.27f, 0.25f, 0.49f }, GunUp = { 1.62f, 1.59f, 0.79f };
     private static readonly int[] _n = new int[3];
 
     /// <summary>How it leans toward one side: sgn +1 = its right (the gun side), -1 = its left.</summary>
@@ -115,7 +125,7 @@ internal static class LeanGeom
         gunUp /= size;
         // Not on stairs or a ledge, and all the way up or down.
         bool low = Crouched(way);
-        if (headUp < (low ? 0.5f : 1.3f) || headUp > (low ? 1f : 1.9f) || gunUp < (low ? 0.4f : 1.1f) || gunUp > (low ? 1f : 1.7f)) return;
+        if (headUp < (low ? 0.5f : 1.3f) || headUp > (low ? 1f : 1.9f) || gunUp < (low ? 0.4f : 1.1f) || gunUp > (low ? 1.2f : 1.9f)) return;
         if (Mathf.Abs(headOut) > 0.9f || Mathf.Abs(gunOut) > 1.1f) return;
         float k = _n[way] == 0 ? 1f : _n[way] < 6 ? 0.3f : 0.1f;
         HeadOut[way] = Mathf.Lerp(HeadOut[way], headOut, k);
@@ -151,6 +161,10 @@ internal sealed class CoverQuery
     public bool Cancelled;
     /// <summary>Only spots it can shoot from count (repositioning while things are calm: no point hiding somewhere new).</summary>
     public bool NeedLineOfFire;
+    /// <summary>No further from the target than this. The CIA agent only moves up to places that are nearer.</summary>
+    public float Within = float.MaxValue;
+    /// <summary>Approach: how far it is to the target from here, along the ground.</summary>
+    public float Way;
     // Diagnostics for the decision log.
     public int Generated, Open, Thin, Low, Full, Peekable, Leans, PathTried, PathFailed;
 }
@@ -175,6 +189,7 @@ internal static class CoverSearch
     private static readonly List<CoverQuery> Queue = new();
     private static readonly HashSet<long> Seen = new();
     private static NavMeshPath _path;
+    private static int _wayAt = -1;
     private static Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3> _corners;
 
     /// <summary>How far along the wall it may step out to peek (corners are rarely right beside the spot).</summary>
@@ -183,15 +198,32 @@ internal static class CoverSearch
 
     public static int Pending => Queue.Count;
 
-    public static CoverQuery Start(TacSoldier s, CoverMode mode, bool emergency)
+    /// <summary>Looks for cover from where it is, or from where it will be in a moment.</summary>
+    public static CoverQuery Start(TacSoldier s, CoverMode mode, bool emergency, Vector3? from = null)
+    {
+        var q = Ask(s, mode, emergency, from ?? s.Feet);
+        if (emergency) Queue.Insert(0, q);
+        else Queue.Add(q);
+        return q;
+    }
+
+    /// <summary>Is this very spot cover? Null = no.</summary>
+    public static CoverPoint At(TacSoldier s, Vector3 spot)
+    {
+        var c = new CoverPoint { Pos = spot, Threat = s.Squad.ThreatFeet, Score = float.MinValue };
+        Evaluate(Ask(s, CoverMode.Hold, true, spot), c);
+        return c.Score > float.MinValue / 2f ? c : null;
+    }
+
+    private static CoverQuery Ask(TacSoldier s, CoverMode mode, bool emergency, Vector3 from)
     {
         var sq = s.Squad;
-        var q = new CoverQuery
+        return new CoverQuery
         {
             S = s,
             Mode = mode,
             Emergency = emergency,
-            Me = s.Feet,
+            Me = from,
             Threat = sq.ThreatFeet,
             ThreatEye = sq.ThreatEye,
             ThreatChest = sq.ThreatCenter,
@@ -201,10 +233,9 @@ internal static class CoverSearch
             Started = Time.time,
             // A flank is only worth it with a line of fire; calm repositioning likewise. Urgent moves take any cover.
             NeedLineOfFire = mode == CoverMode.Flank || (!emergency && mode is CoverMode.Hold or CoverMode.Advance),
+            // (He'd run to and fro between two places that are both too far away.)
+            Within = mode == CoverMode.Advance && s.Agile ? Util.FlatDist(from, sq.ThreatFeet) - 3f : float.MaxValue,
         };
-        if (emergency) Queue.Insert(0, q);
-        else Queue.Add(q);
-        return q;
     }
 
     public static void Run()
@@ -240,6 +271,11 @@ internal static class CoverSearch
     {
         if (q.Phase == 0)
         {
+            if (q.Mode == CoverMode.Approach)
+            {
+                if (_wayAt == Time.frameCount) return false; // many looks at the ground: one of these a frame
+                _wayAt = Time.frameCount;
+            }
             Generate(q);
             q.Phase = 1;
             q.Index = 0;
@@ -321,8 +357,74 @@ internal static class CoverSearch
                 Rings(q, q.Threat + back * 4f, false, mask, new[] { 0f, 2.5f, 5f }, 7);
                 break;
             }
+            case CoverMode.Approach:
+                OnTheWay(q, mask);
+                break;
         }
         q.Generated = q.Cands.Count;
+    }
+
+    /// <summary>
+    /// Every wall, crate and car near the next stretch of the way to the target (round corners, up the stairs), on the side
+    /// turned away from it. There's little real cover in most places, so random spots would miss it.
+    /// </summary>
+    private static void OnTheWay(CoverQuery q, int mask)
+    {
+        const float Grid = 2f, Half = 10f, Every = 2.5f;
+        q.Way = WayTo(q.Me, q.Threat, mask, out int n);
+        if (q.Way < 0f) return;
+        // Points on the way, up to 17 m on.
+        int marks = 0;
+        float gone = 0f, on = Every;
+        for (int k = 1; k < n; k++)
+        {
+            Vector3 a = _corners[k - 1], b = _corners[k];
+            float len = Vector3.Distance(a, b);
+            for (; on <= gone + len && marks < Marks.Length && on < q.Way - 1f; on += Every) Marks[marks++] = Vector3.Lerp(a, b, (on - gone) / len);
+            gone += len;
+        }
+        if (marks == 0) return;
+        var mid = Marks[Mathf.Min(2, marks - 1)];
+        float dx = Util.Rand(0f, Grid), dz = Util.Rand(0f, Grid);
+        for (float x = dx - Half; x < Half; x += Grid)
+        {
+            for (float z = dz - Half; z < Half; z += Grid)
+            {
+                var p = mid + new Vector3(x, 0f, z);
+                float left = float.MaxValue, near = float.MaxValue;
+                for (int i = 0; i < marks; i++)
+                {
+                    float d = Util.FlatDist(p, Marks[i]);
+                    left = Mathf.Min(left, q.Way - (i + 1) * Every + d);
+                    if (d >= near) continue;
+                    near = d;
+                    p.y = Marks[i].y;
+                }
+                if (left > q.Way - 1f) continue; // no nearer than he is
+                if (!NavMesh.SamplePosition(p, out NavMeshHit hit, 1.5f, mask) || !NavMesh.FindClosestEdge(hit.position, out NavMeshHit edge, mask)) continue;
+                if (edge.distance > 2.2f || Vector3.Dot(Util.Flat(edge.normal), Util.FlatDir(edge.position, q.Threat)) > -0.1f) continue;
+                if (!NavMesh.SamplePosition(edge.position + edge.normal * 0.45f, out hit, 0.7f, mask)) continue;
+                int first = q.Cands.Count;
+                Add(q, hit.position);
+                if (q.Cands.Count > first) q.Cands[first].Left = left;
+            }
+        }
+    }
+
+    private static readonly Vector3[] Marks = new Vector3[7];
+
+    /// <summary>The way along the ground (its corners are in _corners) and how long it is; below 0 = there's none all the way.</summary>
+    private static float WayTo(Vector3 from, Vector3 to, int mask, out int corners)
+    {
+        corners = 0;
+        _path ??= new NavMeshPath();
+        _corners ??= new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(64);
+        _path.ClearCorners();
+        if (!NavMesh.CalculatePath(from, to, mask, _path) || _path.status != NavMeshPathStatus.PathComplete) return -1f;
+        corners = _path.GetCornersNonAlloc(_corners);
+        float len = 0f;
+        for (int k = 1; k < corners; k++) len += Vector3.Distance(_corners[k - 1], _corners[k]);
+        return len;
     }
 
     /// <summary>
@@ -357,7 +459,8 @@ internal static class CoverSearch
         long key = ((long)Mathf.FloorToInt(p.x / 0.8f) & 0x1FFFFF) | (((long)Mathf.FloorToInt(p.z / 0.8f) & 0x1FFFFF) << 21) |
                    (((long)Mathf.FloorToInt(p.y / 1.5f) & 0x3FFFFF) << 42);
         if (!Seen.Add(key)) return;
-        if (Util.FlatDist(p, q.Threat) < 2.5f) return;
+        float far = Util.FlatDist(p, q.Threat);
+        if (far < 2.5f || far > q.Within) return;
         q.Cands.Add(new CoverPoint { Pos = p, Threat = q.Threat, Score = float.MinValue });
     }
 
@@ -380,6 +483,17 @@ internal static class CoverSearch
         if (!Covers(eyeC + across, q.ThreatEye) || !Covers(eyeC - across, q.ThreatEye))
         {
             q.Thin++;
+            return;
+        }
+
+        if (q.Mode == CoverMode.Approach)
+        {
+            // Only to hide behind for a moment: standing if it's high enough, else crouched.
+            c.Kind = Covers(c.Pos + Vector3.up * (BodyHeights.Top * size), q.ThreatEye) ? CoverKind.Full : CoverKind.Low;
+            c.PeekPos = c.Pos;
+            if (c.Kind == CoverKind.Low) q.Low++;
+            else q.Full++;
+            c.Score = 0f;
             return;
         }
 
@@ -563,6 +677,11 @@ internal static class CoverSearch
     private static void Pick(CoverQuery q)
     {
         var s = q.S;
+        if (q.Mode == CoverMode.Approach)
+        {
+            PickNext(q, s.Agent.areaMask);
+            return;
+        }
         var valid = new List<CoverPoint>();
         foreach (var c in q.Cands)
         {
@@ -574,8 +693,6 @@ internal static class CoverSearch
         valid.Sort((a, b) => b.Score.CompareTo(a.Score));
         bool far = q.Mode is CoverMode.Flank or CoverMode.Lkp or CoverMode.Advance;
 
-        _path ??= new NavMeshPath();
-        _corners ??= new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(64);
         int mask = s.Agent.areaMask;
         CoverPoint chosen = null;
         for (int i = 0; i < valid.Count && i < 5; i++)
@@ -588,17 +705,9 @@ internal static class CoverSearch
                 chosen = c;
                 break;
             }
-            _path.ClearCorners();
             q.PathTried++;
-            if (!NavMesh.CalculatePath(q.Me, c.Pos, mask, _path) || _path.status != NavMeshPathStatus.PathComplete)
-            {
-                q.PathFailed++;
-                continue;
-            }
-            int n = _path.GetCornersNonAlloc(_corners);
-            float len = 0f;
-            for (int k = 1; k < n; k++) len += Vector3.Distance(_corners[k - 1], _corners[k]);
-            if (len > straight * 1.9f + 4f || len > (far ? 60f : q.Radius * 2f))
+            float len = WayTo(q.Me, c.Pos, mask, out _);
+            if (len < 0f || len > straight * 1.9f + 4f || len > (far ? 60f : q.Radius * 2f))
             {
                 q.PathFailed++;
                 continue;
@@ -608,6 +717,72 @@ internal static class CoverSearch
             break;
         }
 
+        Found(q, chosen);
+    }
+
+    /// <summary>
+    /// The next hiding place on the way to the target: a good bit nearer to it, not far to go, and as little as possible of the way
+    /// there in its sight.
+    /// </summary>
+    private static void PickNext(CoverQuery q, int mask)
+    {
+        var valid = new List<CoverPoint>();
+        foreach (var c in q.Cands)
+        {
+            if (c.Score == float.MinValue) continue;
+            c.Score = Next(q.Way - c.Left, Util.FlatDist(q.Me, c.Pos)) + (c.Kind == CoverKind.Full ? 0.4f : 0f) - Crowded(q, c);
+            valid.Add(c);
+        }
+        valid.Sort((a, b) => b.Score.CompareTo(a.Score));
+        CoverPoint chosen = null;
+        float best = float.MinValue;
+        for (int i = 0; i < valid.Count && i < 7; i++)
+        {
+            var c = valid[i];
+            q.PathTried++;
+            float left = WayTo(c.Pos, q.Threat, mask, out int n), len = left < 0f ? -1f : WayTo(q.Me, c.Pos, mask, out n);
+            float nearer = q.Way - left;
+            if (len < 0f || nearer < 1.5f || len > nearer * 2f + 7f)
+            {
+                q.PathFailed++;
+                continue;
+            }
+            float score = Next(nearer, len) - 0.35f * InSight(q, n) + (c.Kind == CoverKind.Full ? 0.4f : 0f) - Crowded(q, c);
+            if (score <= best) continue;
+            best = score;
+            c.Left = left;
+            c.PathLength = len;
+            chosen = c;
+        }
+        Found(q, chosen);
+    }
+
+    /// <summary>What a place is worth that brings it so much nearer to the target, for so long a way.</summary>
+    private static float Next(float nearer, float way) => 0.35f * Mathf.Min(nearer, 9f) - 0.15f * way;
+
+    /// <summary>How many metres of the way in _corners the target sees.</summary>
+    private static float InSight(CoverQuery q, int corners)
+    {
+        const float Step = 1.8f;
+        float seen = 0f, gone = 0f, on = Step * 0.5f;
+        int rays = 0;
+        for (int k = 1; k < corners; k++)
+        {
+            Vector3 a = _corners[k - 1], b = _corners[k];
+            float len = Vector3.Distance(a, b);
+            for (; on <= gone + len && rays < 7; on += Step, rays++)
+            {
+                Rays.Spend(1);
+                if (!Rays.Blocked(Vector3.Lerp(a, b, (on - gone) / len) + Vector3.up * (1.2f * q.S.Size), q.ThreatEye, out _)) seen += Step;
+            }
+            gone += len;
+        }
+        return seen;
+    }
+
+    private static void Found(CoverQuery q, CoverPoint chosen)
+    {
+        var s = q.S;
         q.Cands.Clear();
         if (chosen != null) q.Cands.Add(chosen);
         Plugin.Decision($"[{s.Label}] cover search ({q.Mode}{(q.Emergency ? ", urgent" : "")}): {q.Generated} spots tried, " +
@@ -615,6 +790,19 @@ internal static class CoverSearch
                         $"paths {q.PathTried - q.PathFailed}/{q.PathTried} ok -> " +
                         (chosen != null ? $"took {chosen}, path {chosen.PathLength:0.0} m" : "none usable") +
                         $" ({(Time.time - q.Started) * 1000f:0} ms)");
+    }
+
+    /// <summary>Others are there already, or on their way there.</summary>
+    private static float Crowded(CoverQuery q, CoverPoint c)
+    {
+        float less = 0f;
+        foreach (var o in Director.List)
+        {
+            if (o == q.S || !o.Usable) continue;
+            var op = o.Cover != null ? o.Cover.Pos : o.Feet;
+            if (Util.FlatDist(op, c.Pos) < 2.2f && Mathf.Abs(op.y - c.Pos.y) < 2f) less += 2.5f;
+        }
+        return less;
     }
 
     private static float Score(CoverQuery q, CoverPoint c)
@@ -640,12 +828,7 @@ internal static class CoverSearch
         float dMe = Util.FlatDist(q.Me, q.Threat);
         if (dMe > 3f && dT > 3f && Util.FlatSegmentDistance(q.Threat, q.Me, c.Pos) < 0.5f * Mathf.Min(dMe, dT)) sc -= 2.5f;
 
-        foreach (var o in Director.List)
-        {
-            if (o == q.S || !o.Usable) continue;
-            var op = o.Cover != null ? o.Cover.Pos : o.Feet;
-            if (Util.FlatDist(op, c.Pos) < 2.2f && Mathf.Abs(op.y - c.Pos.y) < 2f) sc -= 2.5f;
-        }
+        sc -= Crowded(q, c);
 
         if (q.Mode == CoverMode.Flank)
         {

@@ -145,6 +145,7 @@ internal static class Stealth
     /// <summary>The player's gun went off (every player bullet).</summary>
     public static void PlayerFired(Shoot gun)
     {
+        _bulletFrame = Time.frameCount;
         float now = Time.time, through = Suppressors ? Through(gun) : 1f;
         if (through >= Flash(now))
         {
@@ -152,6 +153,7 @@ internal static class Stealth
             _shotAt = now;
         }
         if (!On || !Util.Alive(gun)) return;
+        Silenced(gun);
         var effects = gun.muzzleFlashManager;
         var s = effects is null ? null : effects.lastAISoundSource;
         float game = Util.Alive(s) ? Reach(s) : 0f;
@@ -168,6 +170,24 @@ internal static class Stealth
         Util.InfoOnce($"shot-{name}-{state}", $"Stealth: your '{name}' ({how}): enemies hear its shots up to {_bangRange:0} m away " +
                                               $"(base game {(can && through <= 0f ? 0f : game):0} m){(through < StealthModel.Gunshot ? ", not through walls" : "")}.");
     }
+
+    private static int _silencedFrame = -1;
+
+    /// <summary>
+    /// With a cool suppressor on the muzzle the game makes no noise at all (with a built-in one it makes one that nobody hears,
+    /// see ForBlind). The Topielecs hear a little of both. Once per shot: a shell has several pellets.
+    /// </summary>
+    private static void Silenced(Shoot gun)
+    {
+        if (!Util.Alive(gun.currentSilencer) || Through(gun) > 0f || _silencedFrame == Time.frameCount) return;
+        _silencedFrame = Time.frameCount;
+        var n = new Noise { What = SilencedShot, At = gun.transform.position, Range = StealthModel.BlindSilenced, Muddle = StealthModel.BlindMuddle, Speed = -1f, Hers = true };
+        Topielec.Listen(n, 0, gun.transform);
+    }
+
+    private const string SilencedShot = "a silenced shot";
+    private static int _bulletFrame = -1;
+    internal const string Jumped = "a jump", Reloaded = "a reload";
 
     /// <summary>What's left of the muzzle flash of her last shot: it's seen for a moment after it.</summary>
     private static float Flash(float now) => now - _shotAt < 1.2f ? _flash : 0f;
@@ -304,7 +324,7 @@ internal static class Stealth
     }
 
     /// <summary>The same test as in AIController.checkCone.</summary>
-    private static bool Hostile(EnemyController ec)
+    public static bool Hostile(EnemyController ec)
     {
         if (!ec.friendly || ec.squadHatesPlayer) return true;
         var zones = ec.hostileZones;
@@ -563,6 +583,44 @@ internal static class Stealth
 
     // ------------------------------------------------------------------ hearing
 
+    private static FootStep _walker; // whose foot is coming down right now
+    private static int _walkFrame = -1;
+
+    /// <summary>
+    /// Around FootStep.playFootstep (from Patches): a foot of this one comes down, and null when that's done. Her steps and her
+    /// jump share one noise source (Player/.../PlayerSound), so the source alone doesn't tell which of the two it is.
+    /// </summary>
+    public static void Walks(FootStep f)
+    {
+        _walker = f;
+        _walkFrame = f is null ? -1 : Time.frameCount;
+    }
+
+    /// <summary>
+    /// What a noise is that's being made right now (inside AISoundSource.activateSound). A step is one because the game's step
+    /// code is running; anything else from the source of her jumps is a jump, or a landing or roll of ours (Thud). That's
+    /// noted for the enemies, who get to hear it a moment later (Hears).
+    /// </summary>
+    private static (Kind Kind, FootStep Foot) Made(AISoundSource s)
+    {
+        int id = s.GetInstanceID();
+        if (_walker is not null && _walkFrame == Time.frameCount && Util.Alive(_walker))
+        {
+            var own = _walker.aisound;
+            if (Util.Alive(own) && own.Pointer == s.Pointer)
+            {
+                if (!Landing(s, id)) Noises[id] = (Kind.Steps, _walker);
+                return (Kind.Steps, _walker);
+            }
+        }
+        var n = What(s);
+        if (n.Kind == Kind.Steps && IsJump(s, id)) Noises[id] = n = (Kind.Jump, null);
+        return n;
+    }
+
+    /// <summary>In the first second after a hard landing or a roll its noise covers the steps from the same source.</summary>
+    private static bool Landing(AISoundSource s, int id) => Time.time - _fellAt < FallLasts && IsJump(s, id);
+
     private static (Kind Kind, FootStep Foot) What(AISoundSource s)
     {
         int id = s.GetInstanceID();
@@ -578,7 +636,7 @@ internal static class Stealth
         return n;
     }
 
-    /// <summary>The noise the game makes when she jumps (it's used for nothing else in the game).</summary>
+    /// <summary>The source of the noise the game makes when she jumps. (It's the one of her steps too: see Made.)</summary>
     private static bool IsJump(AISoundSource s, int id)
     {
         var pm = s.GetComponentInParent<PlayerMovement>();
@@ -599,7 +657,8 @@ internal static class Stealth
     /// steps behind a wall were enough for an attack. Here nothing of yours is heard through a wall, a closed door or a floor
     /// except gunshots and blasts, which stay as they are in the game. In the open a noise makes them come and look but not
     /// attack (limit, applied after the game's code by Heard). A shot is as loud as the suppressor lets it be: the game turns
-    /// down only what you hear yourself. Nobody hears a jump; its noise only stands for a hard landing or a roll (Thud).
+    /// down only what you hear yourself. Only the Topielecs hear a jump (ForBlind); for the others its
+    /// noise only stands for a hard landing or a roll (Thud).
     /// </summary>
     public static bool Hears(EnemyController ec, Transform source, ref float loudness, ref float limit, ref bool shot)
     {
@@ -611,7 +670,7 @@ internal static class Stealth
         if (kind == Kind.Jump)
         {
             if (fell) return HearsFall(ec, source, ref loudness, ref limit);
-            Util.InfoOnce("jump", $"Stealth: jumps are silent: '{ec.gameObject.name}' didn't hear you jump, " +
+            Util.InfoOnce("jump", $"Stealth: jumps are silent to all but the Topielecs: '{ec.gameObject.name}' didn't hear you jump, " +
                                   $"{Vector3.Distance(ec.transform.position, source.position):0} m away.");
             return false;
         }
@@ -640,6 +699,9 @@ internal static class Stealth
                                   $"{Vector3.Distance(ec.transform.position, source.position):0} m away.");
             return false;
         }
+        if (kind == Kind.Steps)
+            Util.InfoOnce("step-heard", $"Stealth: '{ec.gameObject.name}' hears you walk, {Vector3.Distance(ec.transform.position, source.position):0} m away " +
+                                        $"(this step is heard up to {s.range:0} m).");
         // Once it's sure of you (0.6) noises count as always.
         if (!shot && ec.suspicionLevel < 0.6f) limit = Mathf.Max(ec.suspicionLevel, StealthModel.NoiseLimit);
         return true;
@@ -737,7 +799,7 @@ internal static class Stealth
     public static void Sound(AISoundSource s, int faction)
     {
         if (!Util.Alive(s)) return;
-        var (kind, foot) = What(s);
+        var (kind, foot) = Made(s);
         if (kind == Kind.Shot)
         {
             if (!s.started) s.onStart(); // sets the range: before this one, not after it
@@ -751,6 +813,11 @@ internal static class Stealth
         var pm = foot.playerspeed;
         if (!Util.Alive(pm)) return;
         _pm = pm;
+        if (On && Landing(s, s.GetInstanceID()))
+        {
+            _floor = foot.volumeModifier - 0.2f;
+            return; // the landing stays as loud as it is
+        }
         if (!s.started) s.onStart();
         float game = Reach(s), range = game;
         if (On)
@@ -768,6 +835,111 @@ internal static class Stealth
         _stepAt = Time.time;
         s.range = range;
     }
+
+    /// <summary>What a noise is to a Topielec.</summary>
+    internal struct Noise
+    {
+        public string What;
+        /// <summary>Where it is: on the floor for steps and falls.</summary>
+        public Vector3 At;
+        public float Range;
+        /// <summary>How fast whoever made it walks (steps only, else -1).</summary>
+        public float Speed;
+        /// <summary>A gunshot or a blast: walls don't stop it.</summary>
+        public bool Loud;
+        /// <summary>How far off it's looked for, in metres per metre of distance (silenced shots only).</summary>
+        public float Muddle;
+        public bool Person;
+        /// <summary>Something breaks, falls or blows up there: nobody stands there because of it.</summary>
+        public bool Thing;
+        /// <summary>One of her bullets strikes there.</summary>
+        public bool Bullet;
+        public EnemyController By;
+        /// <summary>The player made it.</summary>
+        public bool Hers;
+    }
+
+    /// <summary>
+    /// A noise has just started (AISoundSource.activateSound, after Sound has set its range): how far a Topielec hears it. False:
+    /// nothing for its ears. <paramref name="faction"/> is whose it is: 0 = the player's, -1 = nobody's.
+    /// </summary>
+    internal static bool ForBlind(AISoundSource s, int faction, out Noise n)
+    {
+        n = new Noise { At = s.transform.position, Speed = -1f, What = "a noise", Hers = faction == 0 };
+        if (!s.started) s.onStart(); // sets the range
+        var (kind, foot) = Made(s);
+        switch (kind)
+        {
+            case Kind.Shot:
+                float through = Suppressors ? Mathf.Clamp01(s.volumeModifier) : 1f;
+                n.What = "a shot";
+                n.Range = s.range;
+                n.Loud = through >= StealthModel.Gunshot;
+                if (!n.Loud)
+                {
+                    n.What = SilencedShot;
+                    n.Range = Mathf.Max(n.Range, StealthModel.BlindSilenced);
+                    n.Muddle = StealthModel.BlindMuddle;
+                }
+                if (!n.Hers) n.By = Allies.ShooterOf(Alarm.Gun)?.Ec;
+                break;
+            case Kind.Blast:
+                n.What = "a blast";
+                n.Range = Mathf.Min(s.range, MostBlast);
+                n.Loud = n.Thing = true;
+                break;
+            case Kind.Jump:
+                if (Time.time - _fellAt >= FallLasts)
+                {
+                    // The game makes it when she pushes off; coming down is silent, unless it hurts (Thud).
+                    n.What = Jumped;
+                    n.Range = StealthModel.BlindJumpRange(Plugin.StealthSteps.Value);
+                }
+                else
+                {
+                    n.What = _down >= Down.Roll ? "a roll" : "a fall";
+                    n.Range = _fallRange * StealthModel.BlindHears;
+                }
+                n.Person = true;
+                Feet(s.transform, out n.At);
+                break;
+            case Kind.Steps:
+                if (foot.silentStep) return false; // her implant for silent steps
+                n.What = "steps";
+                n.Person = true;
+                float floor = Mathf.Max(0.3f, foot.volumeModifier - 0.2f); // the game stores the floor's value + 0.2
+                var pm = foot.playerspeed;
+                if (Util.Alive(pm))
+                {
+                    var cc = pm.attachedCC;
+                    n.Speed = Util.Alive(cc) ? Util.Flat(cc.velocity).magnitude : 0f;
+                    n.Range = StealthModel.BlindStepRange(n.Speed, floor, pm.isCrouched, Plugin.StealthSteps.Value);
+                    if (pm.isCrouched) n.Speed = Mathf.Min(n.Speed, 3.5f);
+                    if (_down is Down.Saved or Down.DiveRoll && Time.time - _fellAt < RollLasts) n.Range = Mathf.Min(n.Range, _fallRange * StealthModel.BlindHears);
+                    Feet(s.transform, out n.At);
+                }
+                else
+                {
+                    n.By = s.GetComponentInParent<EnemyController>();
+                    if (!Util.Alive(n.By)) return false;
+                    var ag = n.By.agent;
+                    n.Speed = Util.Alive(ag) ? Util.Flat(ag.velocity).magnitude : 0f;
+                    n.Range = StealthModel.BlindStepRange(n.Speed, floor, false, 1f);
+                    n.At = Allies.Of(n.By).Feet;
+                }
+                break;
+            default:
+                // (Many of these never had a reach set: 500 m.)
+                n.Range = Mathf.Min(s.range, MostOther) * StealthModel.BlindHears;
+                n.Thing = true;
+                n.Bullet = n.Hers && _bulletFrame == Time.frameCount; // (Shoot.Fire makes it right after the shot)
+                break;
+        }
+        return n.Range > 0.5f;
+    }
+
+    /// <summary>A blast is heard so far by a Topielec, and any other thing (dropped, broken, hit) so far, at most.</summary>
+    private const float MostBlast = 150f, MostOther = 20f;
 
     /// <summary>
     /// Does a noise get to its ears without going through a wall, a closed door or a floor? Three lines from its head: to

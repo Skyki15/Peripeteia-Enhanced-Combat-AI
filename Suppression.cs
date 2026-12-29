@@ -15,6 +15,7 @@ namespace EnhancedCombatAI;
 /// enemy caught in the open runs for cover; it still shoots back when you're closer than SelfDefenseDistance;</item>
 /// <item>extreme (25+): as heavy, with its aim worse still.</item>
 /// </list>
+/// The CIA agent only aims worse; it doesn't keep him down (TacSoldier.HeldDown).
 /// </summary>
 internal sealed class PinMeter
 {
@@ -74,8 +75,8 @@ internal static class Suppression
     /// </summary>
     public static void OnPlayerShot(Shoot gun, Ray ray, int layers, float range, Vector3 from)
     {
-        bool pin = Plugin.SuppressionOn.Value, turn = Plugin.TurnToFire.Value;
-        if ((!pin && !turn) || !Plugin.Enabled.Value || Director.List.Count == 0) return;
+        bool pin = Plugin.SuppressionOn.Value;
+        if (!Plugin.Enabled.Value || Director.List.Count == 0) return;
         var o = ray.origin;
         var dir = ray.direction;
         if (dir.sqrMagnitude < 1e-6f) return;
@@ -85,7 +86,7 @@ internal static class Suppression
         float len = Physics.Raycast(o, dir, out RaycastHit hit, maxLen, layers, QueryTriggerInteraction.Ignore) ? hit.distance : maxLen;
         float pts = Points(gun) * Plugin.SuppressionStrength.Value;
         float now = Time.time;
-        bool any = false, quiet = turn && Stealth.Quiet(gun);
+        bool any = false, quiet = Stealth.Quiet(gun);
         foreach (var s in Director.List)
         {
             if (!s.Usable) continue;
@@ -96,7 +97,8 @@ internal static class Suppression
             float d = Vector3.Distance(head, o + dir * t);
             float f = d < 0.5f ? 1.5f : d <= 4f ? 1f : d < 10f ? 1f - (d - 4f) / 6f : 0f;
             if (f <= 0f) continue;
-            if (turn) s.ShotAt(from, d, now, quiet); // a close one from someone it can't see: it looks that way
+            s.ShotAt(from, d, now, quiet); // a close one from someone it can't see: it looks that way
+            s.Passed(d, now, quiet);       // the CIA agent gets out of the way of the next one
             if (!pin) continue;
             s.Pin.Add(pts * f, d, now);
             any = true;

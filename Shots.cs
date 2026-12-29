@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 
 namespace EnhancedCombatAI;
@@ -7,14 +8,15 @@ namespace EnhancedCombatAI;
 /// <summary>
 /// Every enemy bullet (Shoot.shotData, a hitscan ray from the muzzle toward the gun's aim point plus the game's random
 /// spread). For fighting soldiers the spread is scaled by [Aim] GunSpread (the ray is turned back toward the aim
-/// point), and how far each bullet passes from the target's chest is measured three ways:
+/// point), and how far each bullet passes from the target's chest (or head, if that's all the soldier sees) is measured three ways:
 /// <list type="bullet">
 /// <item>aim: where the mod told it to aim (its aim error);</item>
 /// <item>gun: where the gun actually pointed (plus the game's turning lag);</item>
 /// <item>shot: where the bullet went (plus the gun's spread).</item>
 /// </list>
 /// A summary goes to the log every 30 shots. For a target running sideways it also says how far ahead of it (along its
-/// path) or behind it the bullets went, which shows whether the enemies' prediction of its movement is right.
+/// path) or behind it the bullets went, and how many came close, by gun and distance: the heavier the gun and the further
+/// away the target, the further behind it they're meant to go (<see cref="Handling"/>).
 /// </summary>
 internal static class Shots
 {
@@ -22,11 +24,13 @@ internal static class Shots
     private static readonly List<float> Lead = new(), AimLead = new(), Speed = new();
     private static readonly List<float> GameSpread = new(), OurSpread = new();
     private static int _total, _near;
+    /// <summary>Shots at someone running across the line of fire, and those within 0.3 m: by the gun's rank and by distance (Reach).</summary>
+    private static readonly int[,] RunShots = new int[Handling.All.Length, 4], RunHits = new int[Handling.All.Length, 4];
     private static int _frame = -1;
     private static IntPtr _frameGun;
 
-    /// <summary>Set while a bullet deals its damage (Shoot.shotData), for the friendly fire log.</summary>
-    public static bool Firing;
+    /// <summary>A bullet is dealing its damage right now (inside Shoot.shotData).</summary>
+    public static bool Firing => _flying.Gun != IntPtr.Zero && _flying.Frame == Time.frameCount;
 
     /// <summary>A bullet on its way: the gun, whether it's the player's, the frame, and where it was fired from.</summary>
     public struct Bullet
@@ -58,6 +62,12 @@ internal static class Shots
 
     public static void End(Bullet outer) => _flying = outer;
 
+    /// <summary>
+    /// [Aim] Skill counts for the spread as much as for the soldier's own aim (AimModel): most of a miss is spread, so by itself the
+    /// better aim made next to no difference. With half the skill it's twice as wide.
+    /// </summary>
+    private static float Skill => Mathf.Max(0.2f, Plugin.AimSkill.Value);
+
     /// <summary>Shoot.shotData prefix, once per bullet: what the game sends on behind a fence keeps the line it got here.</summary>
     public static void Pre(Shoot gun, ref Ray direction, bool shotbyPlayer)
     {
@@ -65,12 +75,18 @@ internal static class Shots
         TacSoldier s = null;
         foreach (var x in Director.List)
             if (x.Usable && x.Gun is not null && x.Gun.Pointer == gun.Pointer) { s = x; break; }
+        Topielec blind = null;
+        var w = s?.W;
         if (s == null)
         {
-            if (Plugin.GameSnipers.Value) GameSniper(gun, ref direction);
-            return;
+            blind = Topielec.Holding(gun, out w);
+            if (blind == null)
+            {
+                GameSniper(gun, ref direction);
+                return;
+            }
         }
-        if (s.W == null) return;
+        if (w == null) return;
 
         var o = direction.origin;
         var d = direction.direction;
@@ -82,14 +98,14 @@ internal static class Shots
         want /= wantLen;
 
         float gameDeg = Vector3.Angle(want, d);
-        float scale = Plugin.GunSpread.Value;
+        float wider = blind?.Spread ?? 1f, scale = Plugin.GunSpread.Value / Skill * wider;
         // The game's cone (Shoot.conesize, its radius at the aim point; tan of its angle in degrees times the distance)
         // grows with every shot of a burst and starts at the enemy's own AimSpread (up to 23 degrees); past the weapon
         // class's limit the whole cone is shrunk, so the pattern keeps its shape but can't spray metres wide.
-        float capDeg = s.W.MaxSpreadDeg * Plugin.SpreadLimit.Value;
+        float capDeg = w.MaxSpreadDeg * Plugin.SpreadLimit.Value / Skill * wider;
         float cone = gun.conesize;
         if (capDeg > 0f && cone > 1e-4f) scale = Mathf.Min(scale, wantLen * Mathf.Tan(capDeg * Mathf.Deg2Rad) / cone);
-        if (s.W.Class == WClass.Shotgun && gun.ShotNumber > 1)
+        if (w.Class == WClass.Shotgun && gun.ShotNumber > 1)
         {
             // A shotgun shot is two spreads: the pattern's centre (Shoot.oldDir) thrown off by the gun's cone like any
             // shot, then each pellet around that centre within Shoot.ConeRarius degrees. The centre is held to the
@@ -104,7 +120,7 @@ internal static class Shots
                 var pellet = Shrink(o, center, wantLen, d, pf);
                 d = (Quaternion.FromToRotation(center, newCenter) * pellet).normalized;
                 Turn(gun, ref direction, o, d);
-                InfoPattern(s.W.Name, pattern, capP);
+                InfoPattern(w.Name, pattern, capP);
             }
         }
         else if (Mathf.Abs(scale - 1f) > 0.01f)
@@ -113,13 +129,15 @@ internal static class Shots
             Turn(gun, ref direction, o, d);
         }
 
+        if (s == null) return;
         // Measure (one pellet per shot is enough for shotguns).
         if (_frame == Time.frameCount && _frameGun == gun.Pointer) return;
         _frame = Time.frameCount;
         _frameGun = gun.Pointer;
         var tgt = s.Squad?.Target;
         if (tgt == null || !tgt.Alive || !s.Visible) return;
-        var c = tgt.Center;
+        var c = s.HeadOnly ? tgt.Head : tgt.Center;
+        if (s.HeadOnly) Stats.HeadShots++;
         float range = Vector3.Distance(o, c);
         var look = s.LastLook - o;
         float aimMiss = look.sqrMagnitude > 0.01f ? Miss(c, o, look.normalized) : 0f;
@@ -150,6 +168,12 @@ internal static class Shots
             Lead.Add(Along(c, o, d, run));
             AimLead.Add(look.sqrMagnitude > 0.01f ? Along(c, o, look.normalized, run) : 0f);
             Speed.Add(latSpeed);
+            if (latSpeed > 5f)
+            {
+                int gunRank = s.W.Handling.Rank - 1, reach = range <= 7f ? 0 : range <= 15f ? 1 : range <= 30f ? 2 : 3;
+                RunShots[gunRank, reach]++;
+                if (shotMiss < 0.3f) RunHits[gunRank, reach]++;
+            }
         }
         if (Shot.Count >= 30) Summary();
     }
@@ -211,7 +235,7 @@ internal static class Shots
         if (len < 0.5f) return;
         want /= len;
         float gameDeg = Vector3.Angle(want, d);
-        float cap = Weapons.SniperSpreadDeg * Plugin.SpreadLimit.Value;
+        float cap = Weapons.SniperSpreadDeg * Plugin.SpreadLimit.Value / Skill;
         float cone = gun.conesize;
         float f = cone > 1e-4f ? Mathf.Min(1f, len * Mathf.Tan(cap * Mathf.Deg2Rad) / cone) : 1f;
         if (f < 0.999f)
@@ -246,9 +270,9 @@ internal static class Shots
     private static void Summary()
     {
         Plugin.L.LogInfo($"Enemy shots at the target (last {Shot.Count}, at {Median(Range):0} m typical): bullets passed " +
-                         $"{Median(Shot):0.00} m from the chest (median; {_near} of {_total} so far within 0.3 m). " +
+                         $"{Median(Shot):0.00} m from the chest, or the head if that was all they saw (median; {_near} of {_total} so far within 0.3 m). " +
                          $"Of that, the mod's aim point was {Median(Aim):0.00} m off, the gun pointed {Median(Gun):0.00} m off, " +
-                         $"the rest is the gun's spread (GunSpread {Plugin.GunSpread.Value:0.00}, SpreadLimit {Plugin.SpreadLimit.Value:0.00}: " +
+                         $"the rest is the gun's spread (GunSpread {Plugin.GunSpread.Value:0.00}, SpreadLimit {Plugin.SpreadLimit.Value:0.00}, Skill {Skill:0.00}: " +
                          $"the game's own spread was {Median(GameSpread):0.00} deg, {Median(OurSpread):0.00} deg after the mod).");
         GameSpread.Clear();
         OurSpread.Clear();
@@ -256,7 +280,11 @@ internal static class Shots
         {
             Plugin.L.LogInfo($"  At the target running sideways ({Lead.Count} shots, {Median(Speed):0.0} m/s typical): bullets passed " +
                              $"{AheadOrBehind(Median(Lead))} of it along its path, the mod's aim point {AheadOrBehind(Median(AimLead))} " +
-                             $"(leading {(Plugin.LeadTargets.Value ? "on" : "off")}, tracking delay {Plugin.TrackingDelay.Value:0.00} s).");
+                             "(behind it is meant: the heavier the gun and the further away the target, the more).");
+            string runs = Runs();
+            if (runs.Length > 0)
+                Plugin.L.LogInfo("  At the target running at full speed so far, within 0.3 m (up to 7 m away / up to 15 m / up to 30 m / further), " +
+                                 $"the easiest guns to handle first: {runs}.");
             Lead.Clear();
             AimLead.Clear();
             Speed.Clear();
@@ -265,6 +293,22 @@ internal static class Shots
         Gun.Clear();
         Shot.Clear();
         Range.Clear();
+    }
+
+    /// <summary>"pistol 5 of 6 / 3 of 8 / - / -; assault rifle ..."</summary>
+    private static string Runs()
+    {
+        var sb = new StringBuilder();
+        foreach (var h in Handling.All)
+        {
+            int g = h.Rank - 1;
+            if (RunShots[g, 0] + RunShots[g, 1] + RunShots[g, 2] + RunShots[g, 3] == 0) continue;
+            if (sb.Length > 0) sb.Append("; ");
+            sb.Append(h.Name);
+            for (int i = 0; i < 4; i++)
+                sb.Append(i > 0 ? " / " : " ").Append(RunShots[g, i] > 0 ? $"{RunHits[g, i]} of {RunShots[g, i]}" : "-");
+        }
+        return sb.ToString();
     }
 
     private static float Median(List<float> l)

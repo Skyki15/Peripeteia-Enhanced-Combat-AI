@@ -98,6 +98,7 @@ internal static class Sidearm
         {
             bool empty = held.CurrentAmmoCount <= 0 || ec.reloadin || held.reloading;
             if (!empty || !pushed || pair.Secondary.CurrentAmmoCount <= 0) return;
+            if (held.CurrentAmmoCount <= 0) s?.RanDry();
             Swap(ec, pair, held, pair.Secondary, false);
             Log($"Sidearm: '{Name(ec)}' was reloading with you {Distance(ec):F1} m away: draws its pistol.");
             return;

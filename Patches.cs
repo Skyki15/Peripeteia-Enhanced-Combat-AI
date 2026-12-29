@@ -14,7 +14,7 @@ namespace EnhancedCombatAI;
 /// <item>EnemyController.statusChange: while a squad holds after losing the target, attacking doesn't turn into the
 /// game's "following" (run to the last known position) until the hold time is up.</item>
 /// <item>EnemyController.Update: keeps the attack state alive while holding (suspicion stays up).</item>
-/// <item>EnemyController.tookDamage: a hit soldier ducks or moves.</item>
+/// <item>EnemyController.tookDamage: a hit soldier ducks or moves, and bullets don't make it flinch.</item>
 /// </list>
 /// </summary>
 /// <summary>
@@ -64,7 +64,7 @@ internal static class Patches
         ok += Try("Update", () => _h.Patch(AccessTools.Method(typeof(EnemyController), nameof(EnemyController.Update)),
             new HarmonyMethod(typeof(Patches), nameof(UpdatePre)), new HarmonyMethod(typeof(Patches), nameof(UpdatePost))));
         ok += Try("tookDamage", () => _h.Patch(AccessTools.Method(typeof(EnemyController), nameof(EnemyController.tookDamage)),
-            null, new HarmonyMethod(typeof(Patches), nameof(DamagePost))));
+            new HarmonyMethod(typeof(Patches), nameof(DamagePre)), new HarmonyMethod(typeof(Patches), nameof(DamagePost))));
         ok += Try("Shoot.shotData", () => _h.Patch(AccessTools.Method(typeof(Shoot), nameof(Shoot.shotData)),
             new HarmonyMethod(typeof(Patches), nameof(ShotPre)), new HarmonyMethod(typeof(Patches), nameof(ShotPost))));
         ok += Try("IKControl.OnAnimatorIK", () => _h.Patch(AccessTools.Method(typeof(IKControl), nameof(IKControl.OnAnimatorIK)),
@@ -87,7 +87,9 @@ internal static class Patches
             new HarmonyMethod(typeof(Patches), nameof(HeardPre)), new HarmonyMethod(typeof(Patches), nameof(HeardPost))));
         hear += Try("activateSound", () => _h.Patch(AccessTools.Method(typeof(AISoundSource), nameof(AISoundSource.activateSound)),
             new HarmonyMethod(typeof(Patches), nameof(SoundPre))));
-        Plugin.L.LogInfo($"Stealth hearing hooks: {hear}/2");
+        hear += Try("playFootstep", () => _h.Patch(AccessTools.Method(typeof(FootStep), nameof(FootStep.playFootstep)),
+            new HarmonyMethod(typeof(Patches), nameof(StepPre)), new HarmonyMethod(typeof(Patches), nameof(StepPost))));
+        Plugin.L.LogInfo($"Stealth hearing hooks: {hear}/3");
         int alarm = Try("squadAIController.informSquadMembers", () => _h.Patch(AccessTools.Method(typeof(squadAIController), nameof(squadAIController.informSquadMembers)),
             new HarmonyMethod(typeof(Patches), nameof(InformPre)), new HarmonyMethod(typeof(Patches), nameof(InformPost))));
         alarm += Try("Senses.seeTarget", () => _h.Patch(AccessTools.Method(typeof(Senses), nameof(Senses.seeTarget)),
@@ -104,8 +106,28 @@ internal static class Patches
             new HarmonyMethod(typeof(Patches), nameof(BestWeaponPre))));
         Plugin.L.LogInfo($"Sidearm hook: {side}/1");
         int fall = Try("HealthScript.FallDown", () => _h.Patch(AccessTools.Method(typeof(HealthScript), nameof(HealthScript.FallDown)),
-            null, new HarmonyMethod(typeof(Patches), nameof(FallPost))));
+            new HarmonyMethod(typeof(Patches), nameof(FallPre)), new HarmonyMethod(typeof(Patches), nameof(FallPost))));
         Plugin.L.LogInfo($"Dead Wardens' guns hook: {fall}/1");
+        // The CIA agent: nothing hurts him while he rolls, and he's on his feet and in his place in every save.
+        int agent = 0;
+        foreach (var m in AccessTools.GetDeclaredMethods(typeof(HitBox)))
+            if (m.Name == nameof(HitBox.dodmg))
+                agent += Try("HitBox.dodmg", () => _h.Patch(m, new HarmonyMethod(typeof(Patches), nameof(HitPre))));
+        foreach (var m in AccessTools.GetDeclaredMethods(typeof(HealthScript)))
+            if (m.Name is nameof(HealthScript.TakeDMG) or nameof(HealthScript.TakeDelayedDMG))
+                agent += Try("HealthScript." + m.Name, () => _h.Patch(m, new HarmonyMethod(typeof(Patches), nameof(HurtPre))));
+        foreach (var name in new[] { nameof(SaveHandler.SaveProcedure), nameof(SaveHandler.LoadProcedure), nameof(SaveHandler.SaveBasesceneOnly) })
+            agent += Try("SaveHandler." + name, () => _h.Patch(AccessTools.Method(typeof(SaveHandler), name),
+                new HarmonyMethod(typeof(Patches), nameof(SavePre))));
+        agent += Try("grenadeexplosion.onStart", () => _h.Patch(AccessTools.Method(typeof(grenadeexplosion), nameof(grenadeexplosion.onStart)),
+            null, new HarmonyMethod(typeof(Patches), nameof(GrenadePost))));
+        Plugin.L.LogInfo($"CIA agent hooks: {agent}/10");
+        int look = Try("hasLOSToLKP", () => _h.Patch(AccessTools.Method(typeof(EnemyController), nameof(EnemyController.hasLOSToLKP)),
+            null, new HarmonyMethod(typeof(Patches), nameof(LastLookPost))));
+        Plugin.L.LogInfo($"Covering fire hook: {look}/1");
+        int blade = Try("wardencontroller.FixedUpdate", () => _h.Patch(AccessTools.Method(typeof(wardencontroller), nameof(wardencontroller.FixedUpdate)),
+            new HarmonyMethod(typeof(Patches), nameof(SwordsmanPre)), new HarmonyMethod(typeof(Patches), nameof(SwordsmanPost))));
+        Plugin.L.LogInfo($"Swordsmen hook: {blade}/1");
         // Last, so it sees what the other mods make of it (no fall damage while riding or cheating: no thud either; less of
         // both after Dodge's landing roll).
         int land = Try("CanTakeFallDamage", () => _h.Patch(AccessTools.Method(typeof(PlayerMovement), nameof(PlayerMovement.CanTakeFallDamage)),
@@ -120,13 +142,17 @@ internal static class Patches
         catch (Exception e) { Util.Warn("landing", e); }
     }
 
-    /// <summary>Every gun's fire call: an enemy's gun holds fire while its own side is in the line (whatever state fired it).</summary>
+    /// <summary>
+    /// Every gun's fire call: an enemy's gun holds fire while its own side is in the line, and the CIA agent's while he rolls
+    /// (whatever fired it).
+    /// </summary>
     private static bool FirePre(Shoot __instance, Vector3 target)
     {
         using var g = new Reentry(0, "Shoot.Fire");
         if (!g.Ok) return true;
         try
         {
+            if (AgentBody.HoldsFire(__instance)) return false;
             Alarm.Gun = __instance;
             return Allies.GateShot(__instance, target);
         }
@@ -137,12 +163,8 @@ internal static class Patches
         }
     }
 
-    // While a bullet or a blast deals its damage (for the friendly fire log: what hit whom).
-    private static void ShotPost(Shots.Bullet __state)
-    {
-        Shots.Firing = false;
-        Shots.End(__state);
-    }
+    // While a bullet or a blast deals its damage: what hit whom (Flinch, and the friendly fire log).
+    private static void ShotPost(Shots.Bullet __state) => Shots.End(__state);
 
     private static void BlastPre() => Grenades.Blasting = true;
     private static void BlastPost() => Grenades.Blasting = false;
@@ -150,7 +172,7 @@ internal static class Patches
     /// <summary>
     /// After the game's IK pass for a character: a soldier peeking round a corner leans out. Living enemies have an
     /// optimized skeleton (no bone transforms to move; the game only restores them for the ragdoll), so the lean has
-    /// to go into the animation itself, the same way the game bends their spines to aim.
+    /// to go into the animation itself, the same way the game bends their spines to aim. So do the aiming postures.
     /// </summary>
     private static void IKPost(IKControl __instance)
     {
@@ -158,9 +180,13 @@ internal static class Patches
         if (!g.Ok) return;
         try
         {
-            if (!Plugin.Enabled.Value || !__instance.isNPC || !__instance.hasAnimator) return;
-            var s = Director.FindByIk(__instance);
-            if (s != null && s.LeanAmount > 0.001f) s.LeanInIK(__instance);
+            if (!__instance.isNPC || !__instance.hasAnimator) return;
+            if (Plugin.Enabled.Value && !AgentBody.InIK(__instance))
+            {
+                var s = Director.FindByIk(__instance);
+                if (s != null && s.LeanAmount > 0.001f) s.LeanInIK(__instance);
+            }
+            Posture.InIK(__instance); // (also lets go of the elbows once the mod is switched off)
         }
         catch (Exception e)
         {
@@ -193,6 +219,8 @@ internal static class Patches
     /// </summary>
     private static void FallPost(HealthScript __instance)
     {
+        try { AgentBody.Fell(__instance); }
+        catch (Exception e) { Util.Warn("agent-fell", e); }
         try
         {
             if (!Plugin.Enabled.Value) return;
@@ -214,6 +242,45 @@ internal static class Patches
         {
             Util.Warn("warden-gun", e);
         }
+    }
+
+    // ------------------------------------------------------------------ the CIA agent (AgentBody.cs)
+
+    private static void FallPre(HealthScript __instance)
+    {
+        try { AgentBody.Falls(__instance); }
+        catch (Exception e) { Util.Warn("agent-falls", e); }
+    }
+
+    /// <summary>HitBox.dodmg prefix: a hit on one of his hit boxes, from whatever got to them while he rolls.</summary>
+    private static bool HitPre(HitBox __instance)
+    {
+        if (!AgentBody.Any) return true;
+        try { return !AgentBody.Dodges(__instance.HPScript); }
+        catch (Exception e) { Util.Warn("agent-hit", e); }
+        return true;
+    }
+
+    /// <summary>HealthScript.TakeDMG / TakeDelayedDMG prefix: damage that doesn't come through a hit box.</summary>
+    private static bool HurtPre(HealthScript __instance)
+    {
+        try { return !AgentBody.Dodges(__instance); }
+        catch (Exception e) { Util.Warn("agent-hurt", e); }
+        return true;
+    }
+
+    private static void SavePre()
+    {
+        try { AgentBody.StopAll(); }
+        catch (Exception e) { Util.Warn("agent-save", e); }
+        try { Posture.BeforeSave(); }
+        catch (Exception e) { Util.Warn("posture-save", e); }
+    }
+
+    private static void GrenadePost(grenadeexplosion __instance)
+    {
+        try { Grenades.Started(__instance); }
+        catch (Exception e) { Util.Warn("grenade-started", e); }
     }
 
     private static void StartedPost(EnemyController __instance)
@@ -252,12 +319,13 @@ internal static class Patches
     /// state for good, milling round the body (the mod's moves made it worse: backing off from it, walking back to check
     /// on it, turning to it). Finding bodies (checkBodies) is a separate check and still raises the alarm.
     /// </summary>
-    private static bool ThreatPre(Transform __2, bool __7, ref float __result)
+    private static bool ThreatPre(EnemyController __0, Transform __2, bool __7, ref float __result)
     {
-        if (__7 || !Plugin.Enabled.Value) return true;
+        if (!Plugin.Enabled.Value) return true;
         try
         {
-            if (!Allies.Downed(__2)) return true;
+            // (A Topielec is blind.)
+            if (!Topielec.Is(__0) && (__7 || !Allies.Downed(__2))) return true;
             __result = 0f;
             return false;
         }
@@ -277,7 +345,8 @@ internal static class Patches
     {
         try
         {
-            if (!Sight.On && Sight.TooFar(__0, __5)) __result = 0f;
+            if (Plugin.Enabled.Value && Topielec.Is(__0)) __result = 0f;
+            else if (!Sight.On && Sight.TooFar(__0, __5)) __result = 0f;
             else if (__7) __result = Stealth.Notice(__instance, __0, __1, __2, __4, __5, __result);
         }
         catch (Exception e)
@@ -292,6 +361,11 @@ internal static class Patches
         __state = default;
         try
         {
+            if (Plugin.Enabled.Value && Topielec.Of(__instance) is { } blind)
+            {
+                blind.Called(__0, Alarm.Passing);
+                return false;
+            }
             float limit = -1f, before = __instance.suspicionLevel;
             bool shot = false;
             bool heard = Stealth.Hears(__instance, __0, ref __1, ref limit, ref shot);
@@ -321,12 +395,18 @@ internal static class Patches
         }
     }
 
+    /// <summary>FootStep.playFootstep prefix and postfix: the noise made in between is a step ([Stealth]).</summary>
+    private static void StepPre(FootStep __instance) => Stealth.Walks(__instance);
+
+    private static void StepPost() => Stealth.Walks(null);
+
     /// <summary>AISoundSource.activateSound prefix: how far the player's steps and suppressed shots carry ([Stealth]).</summary>
     private static void SoundPre(AISoundSource __instance, int __0)
     {
         try
         {
             Stealth.Sound(__instance, __0);
+            if (Plugin.Enabled.Value) Topielec.Listen(__instance, __0);
         }
         catch (Exception e)
         {
@@ -336,10 +416,15 @@ internal static class Patches
 
     // ------------------------------------------------------------------ the squad's alarm (Alarm.cs)
 
-    private static void InformPre(Transform __0, float __2)
+    private static bool InformPre(Transform __0, float __2)
     {
-        try { Alarm.Call(__0, __2); }
+        try
+        {
+            if (Plugin.Enabled.Value && Topielec.Is(Alarm.Current)) return false; // it calls nobody
+            Alarm.Call(__0, __2);
+        }
         catch (Exception e) { Util.Warn("alarm-call", e); }
+        return true;
     }
 
     private static void InformPost()
@@ -352,7 +437,8 @@ internal static class Patches
     {
         try
         {
-            if (Plugin.Enabled.Value && !Allies.MayTarget(Alarm.Owner(__instance), __1)) return false;
+            var ec = Alarm.Owner(__instance);
+            if (Plugin.Enabled.Value && (Topielec.Is(ec) || !Allies.MayTarget(ec, __1))) return false;
             return Alarm.Told(__instance, __0, __1);
         }
         catch (Exception e) { Util.Warn("alarm-told", e); }
@@ -364,7 +450,11 @@ internal static class Patches
 
     private static bool BodyPre(EnemyController __instance, bool __1)
     {
-        try { return !(__1 && Sight.BodyTooFar(__instance)) && Alarm.Body(__instance, __1); }
+        try
+        {
+            if (Plugin.Enabled.Value && Topielec.Is(__instance)) return false;
+            return !(__1 && Sight.BodyTooFar(__instance)) && Alarm.Body(__instance, __1);
+        }
         catch (Exception e) { Util.Warn("alarm-body", e); }
         return true;
     }
@@ -382,6 +472,7 @@ internal static class Patches
         try
         {
             if (!Plugin.Enabled.Value || __instance.status != EnemyController.AIStatus.attacking) return true;
+            if (Topielec.Of(__instance) is { } blind) return blind.Frame();
             // Its target is lying knocked out (or dead): it stands down. No shots at the body, and the mod lets go of it;
             // with the body no longer counting as a threat (ThreatPre) the game's own calm-down follows.
             var cur = __instance.currentTarget;
@@ -411,6 +502,79 @@ internal static class Patches
         }
     }
 
+    /// <summary>
+    /// EnemyController.hasLOSToLKP: the last thing the game looks at before an enemy fires. If its own senses don't have the target
+    /// right now, there must be nothing between the enemy's head and where they last had it. They lose it long before the mod does, so
+    /// that place is often behind a wall by then, and no shot came. Its covering fire comes all the same, and so do its shots at a
+    /// head over a wall (TacSoldier.SkipsLastLook).
+    /// </summary>
+    private static void LastLookPost(EnemyController __instance, ref bool __result)
+    {
+        if (__result) return;
+        try
+        {
+            if (!Plugin.Enabled.Value) return;
+            if (Topielec.Of(__instance) is { } blind)
+            {
+                __result = blind.Fires;
+                return;
+            }
+            if (Director.Find(__instance) is not { SkipsLastLook: true } s) return;
+            __result = true;
+            if (s.Blade) return;
+            if (s.HeadOnly) Stats.LetThroughHead++;
+            else if (s.Agile) Stats.LetThroughAgent++;
+            else Stats.LetThrough++;
+        }
+        catch (Exception e) { Util.Warn("last-look", e); }
+    }
+
+    /// <summary>What the game's own script on a swordsman may not change while he's led from here.</summary>
+    private struct Swordsman
+    {
+        public EnemyController Ec;
+        public float Speed, ToGo;
+    }
+
+    /// <summary>
+    /// The game's own script on the enemies with a blade (Iskander, the Impalers). It makes them run at double or four times their
+    /// speed and look for you when they stand still, by how far they still have to go: that's no longer how far away you are, now that
+    /// they also circle you or step back. So while they're led by the mod it's told how far you are, and their speed and state stay
+    /// as they were. The rest of it (his shotgun, his dash after a hit, his death) goes on as in the game.
+    /// </summary>
+    private static bool SwordsmanPre(wardencontroller __instance, out Swordsman __state)
+    {
+        __state = default;
+        try
+        {
+            if (!Plugin.Enabled.Value) return true;
+            var ec = __instance.ec;
+            if (!Util.Alive(ec)) return true;
+            if (Loadout.NoBayonet(__instance, ec)) return false;
+            if (ec.status != EnemyController.AIStatus.attacking) return true;
+            float far;
+            if (Topielec.Of(ec) is { Busy: true } blind) far = blind.Far;
+            else if (Director.Find(ec) is { Blade: true } s) far = s.BladeFar;
+            else return true;
+            __state = new Swordsman { Ec = ec, Speed = ec.agent.speed, ToGo = ec.distanceToDestination };
+            ec.distanceToDestination = Mathf.Max(0.1f, far);
+        }
+        catch (Exception e) { Util.Warn("swordsman", e); }
+        return true;
+    }
+
+    private static void SwordsmanPost(Swordsman __state)
+    {
+        try
+        {
+            if (__state.Ec is not { } ec || !Util.Alive(ec)) return;
+            ec.distanceToDestination = __state.ToGo;
+            if (Util.Alive(ec.agent)) ec.agent.speed = __state.Speed;
+            if (ec.status == EnemyController.AIStatus.checkingout) ec.status = EnemyController.AIStatus.attacking;
+        }
+        catch (Exception e) { Util.Warn("swordsman-after", e); }
+    }
+
     private static void GunPost(EnemyController __instance)
     {
         using var g = new Reentry(3, "EnemyController.gunBehaviour (after)");
@@ -418,7 +582,8 @@ internal static class Patches
         try
         {
             if (!Plugin.Enabled.Value || __instance.status != EnemyController.AIStatus.attacking) return;
-            Director.Find(__instance)?.Apply();
+            if (Topielec.Of(__instance) is { } blind) blind.Apply();
+            else Director.Find(__instance)?.Apply();
         }
         catch (Exception e)
         {
@@ -434,6 +599,12 @@ internal static class Patches
         {
             if (!Plugin.Enabled.Value) return true;
             var was = __instance.status;
+            if (Topielec.Of(__instance) is { } blind && (blind.Busy || setStatus == EnemyController.AIStatus.fleeing))
+            {
+                // (Nothing scares it off.)
+                return setStatus is EnemyController.AIStatus.attacking or EnemyController.AIStatus.flinching or EnemyController.AIStatus.shaking
+                    or EnemyController.AIStatus.possessed or EnemyController.AIStatus.sniping or EnemyController.AIStatus.panic;
+            }
             if (was == EnemyController.AIStatus.lookingaround && setStatus == EnemyController.AIStatus.searching)
                 return !Patrol.LookedRound(__instance);
             if (was != EnemyController.AIStatus.attacking) return true;
@@ -467,6 +638,11 @@ internal static class Patches
         try
         {
             if (!Plugin.Enabled.Value) return;
+            if (Topielec.Of(__instance) is { } blind)
+            {
+                blind.Before();
+                return;
+            }
             Director.Find(__instance)?.BeforeGameUpdate();
             Stealth.Before(__instance);
         }
@@ -478,7 +654,6 @@ internal static class Patches
 
     private static void ShotPre(Shoot __instance, ref Ray direction, LayerMask layers, bool shotbyPlayer, float rangeLeft, out Shots.Bullet __state)
     {
-        Shots.Firing = true;
         bool fresh = Shots.Begin(__instance, shotbyPlayer, direction.origin, out __state);
         using var g = new Reentry(6, "Shoot.shotData", 16); // a bullet through several walls calls it again for each
         if (!g.Ok) return;
@@ -507,10 +682,13 @@ internal static class Patches
             if (!Plugin.Enabled.Value) return;
             var n = Allies.Note(__instance);
             var s = Director.Find(__instance);
-            Moves.AfterUpdate(__instance, s);
-            Stealth.After(__instance);
+            Moves.AfterUpdate(__instance, s, n);
+            if (n.Ears != null) n.Ears.After();
+            else Stealth.After(__instance);
             Patrol.After(__instance, n, s);
             s?.LeanGun();
+            AgentBody.After(__instance);
+            Posture.After(__instance, s);
         }
         catch (Exception e)
         {
@@ -518,15 +696,38 @@ internal static class Patches
         }
     }
 
-    private static void DamagePost(EnemyController __instance, Transform dealer, int DMGamount)
+    private static void DamagePre(EnemyController __instance, Transform dealer, out Flinch.Was __state)
     {
+        __state = default;
+        try
+        {
+            Flinch.Before(__instance, dealer, out __state);
+        }
+        catch (Exception e)
+        {
+            Util.Warn("flinch", e);
+        }
+    }
+
+    private static void DamagePost(EnemyController __instance, Transform dealer, int DMGamount, Flinch.Was __state)
+    {
+        try
+        {
+            Flinch.After(__instance, __state, DMGamount);
+        }
+        catch (Exception e)
+        {
+            Util.Warn("flinch-after", e);
+        }
         using var g = new Reentry(8, "EnemyController.tookDamage");
         if (!g.Ok) return;
         try
         {
             if (!Plugin.Enabled.Value) return;
             Director.Find(__instance)?.OnDamaged();
+            AgentBody.Hurt(__instance, dealer);
             Allies.OnHit(__instance, dealer, DMGamount);
+            Topielec.Of(__instance)?.Hit(dealer);
             if (Allies.IsPlayer(dealer)) Stealth.Hurt(__instance);
         }
         catch (Exception e)

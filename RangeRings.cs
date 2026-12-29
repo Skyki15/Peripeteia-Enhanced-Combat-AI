@@ -9,7 +9,7 @@ namespace EnhancedCombatAI;
 
 /// <summary>
 /// [Debug] ShowRangeRings: rings on the ground around the player every 10 m out to 100 m (the farthest SightRange),
-/// with their distance written on the left and right of each, for tuning [Ranges].
+/// with their distance written on each where you look, for tuning [Ranges].
 ///
 /// Each ring is a LineRenderer under one holder that follows the player every frame; the ring points are dropped onto
 /// the ground below them (raycasts) a few times a second. The material is a copy of one of the game's own HDRP/Unlit
@@ -60,43 +60,118 @@ internal static class RangeRings
         }
     }
 
-    /// <summary>From OverlayView.OnGUI (repaint): the distance of each ring on its left and right.</summary>
+    /// <summary>
+    /// From OverlayView.OnGUI (repaint): the distance of each ring, on the ring, where it's in the picture. One left and one
+    /// right of the middle, each ring's further out than the one before, so that the far ones, close together on the
+    /// screen, don't cover each other.
+    /// </summary>
     public static void Labels(Camera cam)
     {
         if (!On || !Util.Alive(_holder) || !_holder.activeSelf || !Util.Alive(cam)) return;
-        if (_style == null)
+        int size = Mathf.Max(12, Mathf.RoundToInt(Screen.height / 64f));
+        if (_style == null || _style.fontSize != size)
         {
-            _style = new GUIStyle(GUI.skin.label) { fontSize = 13, alignment = TextAnchor.MiddleCenter, wordWrap = false };
-            _style.normal.textColor = Color.white;
+            _style = new GUIStyle(GUI.skin.label) { fontSize = size, alignment = TextAnchor.MiddleCenter, wordWrap = false };
             _shadow = new GUIStyle(_style);
             _shadow.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
         }
-        var right = cam.transform.right;
-        right.y = 0f;
-        if (right.sqrMagnitude < 1e-4f) return;
-        right.Normalize();
-        float angle = Mathf.Atan2(right.z, right.x);
-        var origin = _holder.transform.position;
-        for (int r = 0; r < Count; r++)
+        var view = new View(cam, _holder.transform.position);
+        float now = Time.unscaledTime;
+        if (now >= _nextPlace)
         {
-            var pts = Local[r];
-            if (pts == null) continue;
-            string text = $"{(r + 1) * Step} m";
-            foreach (float a in new[] { angle, angle + Mathf.PI })
-            {
-                int i = Mathf.RoundToInt(Mod(a, 2f * Mathf.PI) / (2f * Mathf.PI) * Points) % Points;
-                var sp = cam.WorldToScreenPoint(origin + pts[i] + Vector3.up * 0.15f);
-                if (sp.z < 0.3f) continue;
-                var rect = new Rect(sp.x - 30f, Screen.height - sp.y - 10f, 60f, 20f);
-                GUI.Label(new Rect(rect.x + 1f, rect.y + 1f, rect.width, rect.height), text, _shadow);
-                GUI.Label(rect, text, _style);
-            }
+            _nextPlace = now + PlaceEvery;
+            Place(cam, view, size);
         }
+        foreach (var (ring, column) in Spots)
+        {
+            if (!InPicture(cam, view, ring, column, size, out var rect, out _)) continue;
+            string text = $"{(ring + 1) * Step} m";
+            _style.normal.textColor = ring % 2 == 0 ? Color.white : new Color(0.6f, 0.8f, 1f);
+            GUI.Label(new Rect(rect.x + 1f, rect.y + 1f, rect.width, rect.height), text, _shadow);
+            GUI.Label(rect, text, _style);
+        }
+    }
+
+    // Where the numbers stand: a ring and a column of the picture (0 = the middle, -1 and 1 = its edges).
+    private const float FirstColumn = 0.08f, ColumnStep = 0.085f, PlaceEvery = 0.1f;
+    private static readonly List<(int ring, float column)> Spots = new();
+    private static readonly List<Rect> Taken = new();
+    private static float _nextPlace;
+
+    /// <summary>The camera, seen from the middle of the rings, flat.</summary>
+    private readonly struct View
+    {
+        public readonly Vector3 Origin, From, Ahead, Right;
+        public readonly float Wide;
+
+        public View(Camera cam, Vector3 origin)
+        {
+            var t = cam.transform;
+            Origin = origin;
+            From = t.position - origin;
+            From.y = 0f;
+            var ahead = t.forward;
+            if (Mathf.Abs(ahead.y) > 0.98f) ahead = ahead.y < 0f ? t.up : -t.up; // straight down or up
+            ahead.y = 0f;
+            Ahead = ahead.normalized;
+            Right = new Vector3(Ahead.z, 0f, -Ahead.x);
+            Wide = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * Screen.width / Screen.height;
+        }
+    }
+
+    /// <summary>Finds a place for each number: in the picture, not on another one, and not behind a wall.</summary>
+    private static void Place(Camera cam, in View view, int size)
+    {
+        Spots.Clear();
+        Taken.Clear();
+        var eye = cam.transform.position;
+        for (int r = 0; r < Count; r++)
+            for (int side = 1; side >= -1; side -= 2)
+                for (int k = 0; k < 2 * Count; k++)
+                {
+                    int at = r + (k % 2 == 0 ? k / 2 : -(k + 1) / 2); // its own column, else the nearest that works
+                    if (at < 0 || at > Count) continue;
+                    float column = side * (FirstColumn + at * ColumnStep);
+                    if (!InPicture(cam, view, r, column, size, out var rect, out var spot) || Overlaps(rect)) continue;
+                    spot.y += 0.3f; // over bumps in the ground
+                    if (Rays.Blocked(eye, spot, out float d) && d < Vector3.Distance(eye, spot) - 0.5f) continue;
+                    Spots.Add((r, column));
+                    Taken.Add(rect);
+                    break;
+                }
+    }
+
+    private static bool Overlaps(Rect a)
+    {
+        foreach (var b in Taken)
+            if (a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height) return true;
+        return false;
+    }
+
+    /// <summary>Where this ring crosses that column of the picture, and the rectangle for its number just above. False = not in the picture.</summary>
+    private static bool InPicture(Camera cam, in View view, int ring, float column, int size, out Rect rect, out Vector3 spot)
+    {
+        rect = default;
+        spot = default;
+        var pts = Local[ring];
+        if (pts == null) return false;
+        float radius = (ring + 1) * Step;
+        var dir = (view.Ahead + view.Right * (column * view.Wide)).normalized;
+        float b = Vector3.Dot(view.From, dir), c = view.From.sqrMagnitude - radius * radius;
+        if (c >= 0f) return false; // the camera is outside this ring
+        var p = view.From + dir * (Mathf.Sqrt(b * b - c) - b);
+        float i = Mod(Mathf.Atan2(p.z, p.x), 2f * Mathf.PI) / (2f * Mathf.PI) * Points;
+        int n = (int)i;
+        spot = view.Origin + Vector3.Lerp(pts[n % Points], pts[(n + 1) % Points], i - n);
+        var sp = cam.WorldToScreenPoint(spot);
+        float w = size * 4f, h = size * 1.4f;
+        rect = new Rect(sp.x - w * 0.5f, Screen.height - sp.y - h, w, h);
+        return sp.z > 0.3f && rect.x > 0f && rect.x + w < Screen.width && rect.y > 0f && rect.y + h < Screen.height;
     }
 
     private static float Mod(float a, float m) => a - m * Mathf.Floor(a / m);
 
-    private static PlayerMovement Player()
+    internal static PlayerMovement Player()
     {
         if (Util.Alive(_player) && _player.gameObject.activeInHierarchy) return _player;
         _player = null;

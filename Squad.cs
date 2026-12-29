@@ -239,6 +239,21 @@ internal sealed class TacSquad
         return moving < allowed;
     }
 
+    /// <summary>May this CIA agent go for the target now? (At most two out of five of them at a time.)</summary>
+    public bool MayPush(TacSoldier who)
+    {
+        int going = 0;
+        foreach (var m in Members)
+            if (m != who && m.Pushing) going++;
+        return going < Mathf.Max(1, Mathf.RoundToInt(Members.Count * 0.4f));
+    }
+
+    /// <summary>One of its CIA agents has got to where the target was last seen, and it isn't there: they look for it right away.</summary>
+    public void Gone(TacSoldier who)
+    {
+        if (Plugin.SearchOn.Value && !Search.Active && !Search.Done && !InContact && HasLkp && TargetUp) Search.Start(Time.time, who);
+    }
+
     public void Bark(TacSoldier who, string kind)
     {
         if (!Plugin.Callouts.Value || Time.time - LastBark < 2.5f) return;
@@ -451,7 +466,7 @@ internal sealed class TacSquad
             {
                 WClass.Sniper => Role.Marksman,
                 WClass.MachineGun => Role.Support,
-                WClass.SMG or WClass.Shotgun => Role.Flanker,
+                WClass.SMG or WClass.Shotgun or WClass.Melee => Role.Flanker,
                 _ => Role.Rifleman,
             };
             // The game's own enemy types say what they're for ("Basic Machine gunner", "...Sniper"), whatever gun they hold.

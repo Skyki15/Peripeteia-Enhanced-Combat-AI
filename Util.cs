@@ -91,6 +91,8 @@ internal static class Rays
     public static int SightMask = Physics.DefaultRaycastLayers;
     /// <summary>The same without glass and the layers characters live on: what bullets and eyes can hide behind.</summary>
     public static int EnvMask = Physics.DefaultRaycastLayers;
+    /// <summary>What nobody gets through: that, and glass and the like.</summary>
+    public static int BodyMask = Physics.DefaultRaycastLayers;
     public static bool Ready;
 
     private static readonly Dictionary<int, bool> CharacterColliders = new();
@@ -134,7 +136,7 @@ internal static class Rays
             }
             // Layers that are people, bodies or gore by name (the player's layer is "player", ragdolls "ThrownBody",
             // blood "Gore1"; enemies "AI"/"AINoCollision"). The gun's glassLayer can't be used: it includes Default.
-            int junk = 0;
+            int junk = 0, solid = 0;
             for (int i = 1; i < 32; i++)
             {
                 var n = LayerMask.LayerToName(i);
@@ -143,10 +145,12 @@ internal static class Rays
                 if (l.Contains("player") || l.Contains("gore") || l.Contains("thrown") || l.Contains("ragdoll") ||
                     l.Contains("ignore raycast") || l == "ai" || l.StartsWith("ai")) chars |= 1 << i;
                 if (l.Contains("gore") || l.Contains("thrown") || l.Contains("ragdoll") || l.Contains("ignore raycast")) junk |= 1 << i;
+                if (l.Contains("glass") || l.Contains("walkable") || l.Contains("transparent")) solid |= 1 << i;
             }
             chars &= ~1; // never drop Default: most of the level lives there (characters on it are filtered per hit)
             SightMask = sight & ~junk;
             EnvMask = sight & ~chars;
+            BodyMask = EnvMask | solid;
             Plugin.L.LogInfo($"Line of sight uses layers [{Names(SightMask)}]; cover uses [{Names(EnvMask)}] " +
                              $"(left out of cover: [{Names(chars)}]).");
         }
@@ -200,6 +204,27 @@ internal static class Rays
             if (travelled >= len) return false;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Would a bullet from a be stopped on its way to b? As Blocked, but the game lets bullets through fences, grates and railings
+    /// (whatever is see-through in the picture on it), and so does this.
+    /// </summary>
+    public static bool Stops(Vector3 a, Vector3 b)
+    {
+        if (!Blocked(a, b, out _)) return false;
+        try
+        {
+            var d = b - a;
+            float len = d.magnitude;
+            var solid = FootstepController.alphaRaycast(new Ray(a, d / len), len, EnvMask, true).collider;
+            return Util.Alive(solid) && !IsCharacter(solid);
+        }
+        catch (Exception e)
+        {
+            Util.Warn("bars", e);
+            return false;
+        }
     }
 
     /// <summary>

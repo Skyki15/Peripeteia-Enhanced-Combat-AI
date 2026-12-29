@@ -27,6 +27,9 @@ namespace EnhancedCombatAI;
 /// whose gun the game keeps hidden until a scene brings it out (ScriptedGun) are left alone, and so are traders and
 /// barmen (Trader: their inventory is a shop's stock). Each NPC is armed once; a
 /// saved game keeps what they carry, so they aren't armed twice, but not where they carry it (see HangBack).
+///
+/// The Topielecs are the exception: whatever one has in its hands is swapped for an FK COWS, and it carries nothing else
+/// (since 2026-12-29, because they fight at close quarters). The Impalers' Mosin with its bayonet is swapped too.
 /// </summary>
 internal static class Loadout
 {
@@ -41,7 +44,8 @@ internal static class Loadout
     private static readonly HashSet<int> Done = new();
     private static readonly List<GameObject> Primaries = new();
     private static readonly List<GameObject> Replacements = new(); // for excluded guns (ExcludeReplacements)
-    private static GameObject _pistol;
+    private static GameObject _pistol, _cows;
+    private const string Cows = "COWS"; // its prefab; "FK COWS" in the game
     private static string _catalogScene, _catalogFor;
     private static int _logged, _unbanLogged;
     private const float Delay = 2.5f;
@@ -107,7 +111,7 @@ internal static class Loadout
         }
 
         // Guns in the Exclude setting it spawned with: swapped for another (1.19.0).
-        if (Util.Alive(ec.attachedGun) && Weapons.IsRealGun(ec.attachedGun)) Unban(ec, inv);
+        if (Util.Alive(ec.attachedGun) && Swaps(ec, ec.attachedGun)) Unban(ec, inv);
 
         // What it carries now: the gun in hand and the guns in its inventory.
         bool primary = false, pistol = false;
@@ -145,7 +149,7 @@ internal static class Loadout
         ec.hatesThieves = true;
         if (Armed.Count < 500) Armed.Add(ec);
         LoadoutDiag.Holsters(ec);
-        if (primary && pistol) return;
+        if ((primary && pistol) || Drowned(ec)) return;
 
         Catalog();
         string who = Name(ec);
@@ -201,7 +205,7 @@ internal static class Loadout
     {
         if (now < _nextWatch || Watch.Count == 0) return;
         _nextWatch = now + 1f;
-        if (ExcludeList().Count == 0) return;
+        var exclude = ExcludeList();
         for (int i = Watch.Count - 1; i >= 0; i--)
         {
             var ec = Watch[i];
@@ -217,7 +221,7 @@ internal static class Loadout
             var held = ec.attachedGun;
             if (!Util.Alive(held) || !held.gameObject.activeInHierarchy || !ec.gameObject.activeInHierarchy) continue;
             var item = Util.Alive(held.itemInfo) ? held.itemInfo : held.GetComponent<ItemInfo>();
-            if (!Util.Alive(item) || !Weapons.IsRealGun(held) || !Banned(item, ExcludeList(), Name(ec))) continue;
+            if (!Util.Alive(item) || !Swaps(ec, held) || !Wrong(ec, item, exclude)) continue;
             var inv = ec.inv;
             if (!Util.Alive(inv) || Trader(ec, inv) || Scripted(ec)) continue;
             Unban(ec, inv);
@@ -253,27 +257,27 @@ internal static class Loadout
     private static void Unban(EnemyController ec, EnemyInventory inv)
     {
         var exclude = ExcludeList();
-        if (exclude.Count == 0) return;
         string who = Name(ec);
 
         var held = ec.attachedGun;
         var heldItem = Util.Alive(held.itemInfo) ? held.itemInfo : held.GetComponent<ItemInfo>();
-        if (Util.Alive(heldItem) && Banned(heldItem, exclude, who))
+        if (Util.Alive(heldItem) && Wrong(ec, heldItem, exclude))
         {
             Catalog();
-            var prefab = IsPistol(held) && Allowed(_pistol, exclude, who) ? _pistol
+            var prefab = Drowned(ec) ? _cows
+                : IsPistol(held) && Allowed(_pistol, exclude, who) ? _pistol
                 : Pick(Replacements, exclude, who) ?? Pick(Primaries, exclude, who);
             var gun = prefab is not null ? Make(prefab, ec) : null;
             if (gun is null)
             {
                 Kept.Add(ec.GetInstanceID());
-                UnbanLog($"Loadout: '{who}' keeps its '{Label(heldItem)}' (excluded): no other gun to give it.");
+                UnbanLog($"Loadout: '{who}' keeps its '{Label(heldItem)}' (not for it): no other gun to give it.");
             }
             else
             {
                 ec.attachGun(gun.gameObject); // the excluded one goes into its inventory, then away below
                 LoadoutDiag.Added(ec, gun, "replacement");
-                UnbanLog($"Loadout: '{who}' had a '{Label(heldItem)}' (excluded) and gets a '{Label(gun)}' instead.");
+                UnbanLog($"Loadout: '{who}' had a '{Label(heldItem)}' (not for it) and gets a '{Label(gun)}' instead.");
             }
         }
 
@@ -284,7 +288,7 @@ internal static class Loadout
             for (int i = 0; i < items.Count; i++)
             {
                 var it = items[i];
-                if (Util.Alive(it) && Weapons.IsRealGun(GunOf(it)) && Banned(it, exclude, who)) drop.Add(it);
+                if (Util.Alive(it) && Swaps(ec, GunOf(it)) && Wrong(ec, it, exclude)) drop.Add(it);
             }
         var points = ec.GunPoints;
         if (points is not null)
@@ -292,7 +296,7 @@ internal static class Loadout
             {
                 if (!Util.Alive(points[i])) continue;
                 var it = points[i].GetComponentInChildren<ItemInfo>();
-                if (Util.Alive(it) && Weapons.IsRealGun(GunOf(it)) && Banned(it, exclude, who) && !drop.Exists(d => d.Pointer == it.Pointer))
+                if (Util.Alive(it) && Swaps(ec, GunOf(it)) && Wrong(ec, it, exclude) && !drop.Exists(d => d.Pointer == it.Pointer))
                     drop.Add(it);
             }
         var inHand = ec.attachedGun;
@@ -302,10 +306,45 @@ internal static class Loadout
             if (InInventory(inv, it))
                 try { inv.removeItem(it); }
                 catch (Exception e) { Util.Warn("loadout-unban", e); }
-            UnbanLog($"Loadout: '{who}' carried a '{Label(it)}' (excluded); taken away.");
+            UnbanLog($"Loadout: '{who}' carried a '{Label(it)}' (not for it); taken away.");
             Object.Destroy(it.gameObject);
         }
     }
+
+    /// <summary>A Topielec, and there's an FK COWS in the game's items (Exclude can take it away: then it's armed like everyone).</summary>
+    private static bool Drowned(EnemyController ec)
+    {
+        if (!Topielec.Fits(Name(ec), ec.CharacterName ?? "")) return false;
+        Catalog();
+        return Util.Alive(_cows);
+    }
+
+    /// <summary>A gun, or an Impaler's bayonet (to the game a gun without damage): something that can be swapped or taken away here.</summary>
+    private static bool Swaps(EnemyController ec, Shoot gun) => Weapons.IsRealGun(gun) || (Weapons.IsBlade(gun) && Drowned(ec));
+
+    /// <summary>
+    /// The game's own script on an Impaler (wardencontroller) runs its bayonet: the charge, and what becomes of it when he dies.
+    /// With another gun in his hands it finds nothing it needs and stops with an error in every step. So it's switched off then.
+    /// </summary>
+    public static bool NoBayonet(wardencontroller script, EnemyController ec)
+    {
+        if (!script.swordsman) return false;
+        var held = ec.attachedGun;
+        bool none = !Util.Alive(held);
+        if (none ? Util.Alive(script.gun) : !Weapons.IsRealGun(held)) return false; // (Iskander and his sword too)
+        if (!Topielec.Fits(Name(ec), ec.CharacterName ?? "")) return false;
+        if (none) return true; // nothing in his hands (yet)
+        script.enabled = false;
+        Util.InfoOnce("no-bayonet", $"Loadout: '{Name(ec)}' has no bayonet any more: the game's script for it is off.");
+        return true;
+    }
+
+    /// <summary>A gun this NPC shouldn't carry: for a Topielec every one but the FK COWS, for the others those in the Exclude setting.</summary>
+    private static bool Wrong(EnemyController ec, ItemInfo ii, List<string> exclude) =>
+        Drowned(ec) ? !IsCows(ii) : exclude.Count > 0 && Banned(ii, exclude, Name(ec));
+
+    private static bool IsCows(ItemInfo ii) =>
+        ii.gameObject.name.Replace("(Clone)", "").Trim().Equals(Cows, StringComparison.OrdinalIgnoreCase) || Label(ii).IndexOf(Cows, StringComparison.OrdinalIgnoreCase) >= 0;
 
     /// <summary>May this NPC be given that gun: it's there, and not excluded for it.</summary>
     private static bool Allowed(GameObject prefab, List<string> exclude, string enemy)
@@ -774,7 +813,7 @@ internal static class Loadout
         _catalogFor = key;
         Primaries.Clear();
         Replacements.Clear();
-        _pistol = null;
+        _pistol = _cows = null;
 
         var exclude = ExcludeList();
         var wantedNames = new List<string>();
@@ -804,6 +843,7 @@ internal static class Loadout
             if (!Weapons.IsRealGun(gun)) continue;
             string label = Label(ii);
             if (Banned(ii, exclude)) continue;
+            if (go.name.Equals(Cows, StringComparison.OrdinalIgnoreCase)) _cows = go;
             float len = Length(go);
             all.Add(new Candidate { Go = go, Gun = gun, Label = label, Length = len });
             // Some prefabs of a gun are built at another size (display copies): not a gun to put in someone's hands,
@@ -852,7 +892,8 @@ internal static class Loadout
             $"{Primaries.Count} primaries: {string.Join(", ", names)}" +
             (skipped.Count > 0 ? $"; left out for their size: {string.Join(", ", skipped)}." : "."), true);
         Log($"Loadout: {Replacements.Count} guns in place of excluded ones: {string.Join(", ", replaced)}" +
-            (Replacements.Count == 0 ? " (none: the primaries are used)." : "."), true);
+            (Replacements.Count == 0 ? " (none: the primaries are used)." : ".") +
+            (Util.Alive(_cows) ? $" The Topielecs' gun: {Label(_cows.GetComponent<ItemInfo>())} [{_cows.name}]." : " No FK COWS for the Topielecs."), true);
     }
 
     /// <summary>The name itself, or the name followed by a variant ("Mosin" takes "Mosin Nagant m91/30").</summary>

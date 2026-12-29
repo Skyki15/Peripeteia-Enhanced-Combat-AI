@@ -16,6 +16,10 @@ internal sealed class Npc
     public string Faction = "";
     public int FactionNo, Squad;
     public string Name = "?";
+    /// <summary>He never sprints faster than this (m/s): Iskander. 0: no limit of his own.</summary>
+    public float TopSpeed;
+    /// <summary>So many grenades he carries, whatever the setting says (Iskander). 0: as many as everybody.</summary>
+    public int Grenades;
     public float Seen, NextInfo, BaseOffset = 0.9f;
     /// <summary>Its position (about 0.9 m above the floor) as of this frame's update.</summary>
     public Vector3 Pos;
@@ -28,6 +32,12 @@ internal sealed class Npc
 
     // Its last loud shot (when, how far it's heard, how alarming) and its last alarm call (Alarm).
     public float BangAt = -99f, BangRange, BangThreat, AlarmAt = -99f;
+
+    /// <summary>Until then the game would have it flinch from the last bullet that hit it (Flinch).</summary>
+    public float HurtsUntil = -99f;
+
+    /// <summary>It's blind and goes by its ears (Topielec); null for everybody else.</summary>
+    public Topielec Ears;
 
     /// <summary>Its round in the arena (Patrol).</summary>
     public Walker Walk;
@@ -70,7 +80,16 @@ internal static class Allies
         {
             n = new Npc { Ec = ec, Key = key, Tr = ec.transform, Agent = ec.agent };
             string name = ec.CharacterName;
-            n.Name = string.IsNullOrEmpty(name) ? ec.gameObject.name : name;
+            string body = ec.gameObject.name;
+            n.Name = string.IsNullOrEmpty(name) ? body : name;
+            // (There's a friendly one too, 'friendly iskander Variant'.)
+            if (n.Name.Contains("Iskander", StringComparison.OrdinalIgnoreCase) || body.Contains("Iskander", StringComparison.OrdinalIgnoreCase))
+            {
+                n.TopSpeed = 8f;
+                n.Grenades = 20;
+                Util.InfoOnce("iskander-pace", $"'{n.Name}' sprints at {Mathf.Min(n.TopSpeed, Plugin.SprintSpeed.Value > 0f ? Plugin.SprintSpeed.Value : n.TopSpeed):0.#} m/s, the others at {Plugin.SprintSpeed.Value:0.#}.");
+            }
+            if (Topielec.Fits(body, name ?? "")) n.Ears = new Topielec(n);
             Map[key] = n;
             List.Add(n);
         }
@@ -213,7 +232,8 @@ internal static class Allies
     /// within <paramref name="radius"/> of it with nothing in between that stops a blast, or someone on the way there?
     /// <paramref name="thrower"/> is checked where it stands too.
     /// </summary>
-    public static bool BlastWouldHit(Npc side, Vector3 spot, float radius, out string who)
+    /// <param name="himself">false: not he himself, only the others</param>
+    public static bool BlastWouldHit(Npc side, Vector3 spot, float radius, out string who, bool himself = true)
     {
         who = null;
         float now = Time.time;
@@ -221,7 +241,7 @@ internal static class Allies
         for (int i = 0; i < List.Count; i++)
         {
             var n = List[i];
-            if (now - n.Seen > 0.5f || !SameSide(n, side) || n.Dead) continue;
+            if (now - n.Seen > 0.5f || !SameSide(n, side) || n.Dead || (!himself && ReferenceEquals(n, side))) continue;
             var feet = n.Feet;
             if (Vector3.Distance(feet, spot) < radius + 0.5f)
             {
@@ -331,6 +351,7 @@ internal static class Allies
         var mz = gun.muzzle;
         var from = Util.Alive(mz) ? mz.position : n.Pos + Vector3.up * 0.5f;
         var s = Director.Find(n.Ec);
+        if (s is { Blade: true }) return true; // nothing flies out of a sword
         bool sees = s == null || s.Visible;
         var tgt = s?.Squad?.Target?.Raw ?? n.Ec.currentTarget;
         bool hold = n.Line.Hold(n, gun, from, target, tgt, sees);
@@ -505,7 +526,7 @@ internal static class Allies
 /// <item>Fighting another faction: never through its own side, nor past the target where misses go.</item>
 /// <item>Fighting the player: a squadmate right in front of the gun, or covering fire at a spot where the player
 /// can't be seen, holds it. But when the player hides right behind one of them (within 4 m), the others keep
-/// shooting through it for [Squad] HumanShieldTime, and its body takes the bullets. Squadmates behind the player
+/// shooting through it for [Squad] HumanShieldTime, and its body takes the bullets (not the Topielecs). Squadmates behind the player
 /// aren't checked: misses can hit them.</item>
 /// </list>
 /// Once the line is blocked it has to stay clear for 0.3 s before they fire again.
@@ -539,14 +560,16 @@ internal sealed class FireLine
         {
             _nextCheck = now + 0.1f;
             bool vsPlayer = Allies.IsPlayer(target);
-            var who = Allies.InLine(self, from, aim, target, !vsPlayer, out float along, out float aimDist);
+            // (A Topielec shoots at a noise. Unless its click has just found someone there, the bullets fly on.)
+            var who = Allies.InLine(self, from, aim, target, !vsPlayer || self.Ears is { Touches: false }, out float along, out float aimDist);
             if (who != null)
             {
                 if (!Blocked) BlockedSince = now;
                 Blocked = true;
                 Who = who;
                 Along = along;
-                Shield = vsPlayer && aimDist - along < Allies.ShieldRange;
+                // (A Topielec only shoots at a noise, not at someone it sees behind another one: it never shoots through its own.)
+                Shield = vsPlayer && self.Ears is null && aimDist - along < Allies.ShieldRange;
                 _clearSince = -1f;
             }
             else if (Blocked)

@@ -13,14 +13,14 @@ namespace EnhancedCombatAI;
 /// Enhanced Combat AI: armed enemies fight as squads. They shoot from cover, reload in cover while squadmates suppress,
 /// flank a target that stays put, keep the distance that suits their weapon (tighter in close quarters), and aim like
 /// trained shooters. Until an enemy is fighting the game's own AI runs it; [Stealth] changes what it sees and hears and who
-/// an alarm reaches, [Arena] sends it on patrol there.
+/// an alarm reaches; in the arena the mod sends it on patrol. The CIA agent alone also side steps, rolls and jumps.
 /// </summary>
 [BepInPlugin(Guid, Name, Version)]
 public class Plugin : BasePlugin
 {
     public const string Guid = "community.peripeteia.enhancedcombatai";
     public const string Name = "Enhanced Combat AI";
-    public const string Version = "1.35.0";
+    public const string Version = "1.58.9";
 
     internal static ManualLogSource L;
 
@@ -46,12 +46,11 @@ public class Plugin : BasePlugin
     internal static ConfigEntry<float> PushedDistance;
 
     internal static ConfigEntry<float> AimSkill, SettleTime, MovingTarget, GunSpread, TrackingDelay, SpreadLimit;
-    internal static ConfigEntry<bool> LeadTargets, GameSnipers, CornerAim;
 
     internal static ConfigEntry<bool> SuppressionOn;
     internal static ConfigEntry<float> SuppressionStrength, SuppressionRecovery;
 
-    internal static ConfigEntry<bool> CloseQuarters, TurnToFire, LookAway, SearchOn;
+    internal static ConfigEntry<bool> CloseQuarters, LookAway, SearchOn;
     internal static ConfigEntry<float> SearchTime;
     internal static ConfigEntry<int> SearchSpots;
     internal static ConfigEntry<float> CloseRange;
@@ -59,7 +58,10 @@ public class Plugin : BasePlugin
 
     internal static ConfigEntry<bool> StealthOn, StealthBacklight, StealthWalls, StealthSuppressors, ShowStealth;
     internal static ConfigEntry<float> StealthDifficulty, StealthSteps, StealthFalls, AlarmRange;
-    internal static ConfigEntry<bool> ArenaPatrol;
+    /// <summary>The CIA agent side steps, rolls, jumps and fights on under fire. (No setting any more; the test tools switch it off.)</summary>
+    internal static readonly bool AgentMoves = true;
+    /// <summary>About how many seconds he waits after one dodge before the next; less than half of it while he's shot at.</summary>
+    internal const float DodgePause = 2f;
 
     internal static ConfigEntry<int> RaysPerFrame;
 
@@ -94,7 +96,7 @@ public class Plugin : BasePlugin
         UseCover = Config.Bind("Cover", "UseCover", true, "Enemies look for cover (walls, crates, corners) and fight from it.");
         CoverOnlyFire = Config.Bind("Cover", "ShootOnlyFromCover", true,
             "Enemies only open fire from cover. They still shoot back when you're closer than SelfDefenseDistance, " +
-            "and when there's no cover anywhere near them.");
+            "and when there's no cover anywhere near them. The CIA agent also shoots on his way to it.");
         SelfDefense = Config.Bind("Cover", "SelfDefenseDistance", 10f, new ConfigDescription(
             "Closer than this (metres), an enemy shoots at you even while it's moving to cover.", new AcceptableValueRange<float>(0f, 15f)));
         CoverRadius = Config.Bind("Cover", "CoverSearchRadius", 20f, new ConfigDescription(
@@ -142,7 +144,7 @@ public class Plugin : BasePlugin
             new AcceptableValueRange<float>(0f, 1f)));
         ShieldTime = Config.Bind("Squad", "HumanShieldTime", 1.5f, new ConfigDescription(
             "When you hide right behind one of them (within 4 m), how long (seconds) the others keep shooting at you " +
-            "anyway, through it. Their bullets hurt and can kill it. 0 = they stop at once, so it shields you.",
+            "anyway, through it. Their bullets hurt and can kill it. 0 = they stop at once, so it shields you. Topielecs always do.",
             new AcceptableValueRange<float>(0f, 10f)));
 
         (MinShotgun, MaxShotgun) = Ranges("Shotgun", "shotgun", 2f, 15f, 2f, 30f,
@@ -177,13 +179,13 @@ public class Plugin : BasePlugin
         StealthSteps = Config.Bind("Stealth", "StepNoise", 1f, new ConfigDescription(
             "How far enemies hear your steps when you're not crouched: at 1 about 8 m moving normally and 20 m sprinting on concrete, " +
             "further on metal and wood, less far on grass and carpet. A roll on the ground (Dodge mod) is as loud as sprinting. " +
-            "2 = twice as far, 0 = not at all.",
+            "Topielecs also hear you jump, at 1 from about 20 m. 2 = twice as far, 0 = not at all.",
             new AcceptableValueRange<float>(0f, 2f)));
         StealthFalls = Config.Bind("Stealth", "FallNoise", 1f, new ConfigDescription(
             "How far enemies hear you come down hard enough to get hurt (the thud and Marie's cry): at 1 about 20 m for a light fall " +
             "and 40 m for a bad one. They come and look. Rolling out of it in time (Dodge mod) makes it quieter, 10 m if you aren't hurt, " +
             "and the roll after any other dolphin dive is heard from 10 m too. " +
-            "2 = twice as far, 0 = not at all, as in the base game. They never hear you jump.",
+            "2 = twice as far, 0 = not at all, as in the base game. Only Topielecs hear you jump.",
             new AcceptableValueRange<float>(0f, 2f)));
         StealthWalls = Config.Bind("Stealth", "WallsMuffleNoise", true,
             "Enemies hear nothing of yours through a wall, a closed door or a floor: no steps, no landing, nothing you drop or break. " +
@@ -198,10 +200,6 @@ public class Plugin : BasePlugin
             "How far (metres) the shout of a guard who spots you, gets hit or finds a body reaches its squad; through walls and floors a " +
             "third of that. Squadmates up to twice as far away hear it shoot at you and come to look. In the base game the whole squad " +
             "knows at once where you are, however far away.", new AcceptableValueRange<float>(5f, 200f)));
-        ArenaPatrol = Config.Bind("Arena", "Patrol", true,
-            "Enemies in the arena patrol: they walk from place to place all over it and stop now and then to look round, so sooner or " +
-            "later some come your way. They don't know where you are. Off = they stay where they come in until they notice you.");
-
         ShowStealth = Config.Bind("Debug", "ShowStealth", false,
             "A line at the top of the screen with the light on you, the light around you, your speed and how far away the nearest enemy " +
             "notices you from. Who notices you and why goes to the log.");
@@ -238,12 +236,14 @@ public class Plugin : BasePlugin
             "Every weapon's class is written to the log the first time an enemy fights with it.");
 
         AimSkill = Config.Bind("Aim", "Skill", 1f, new ConfigDescription(
-            "How well enemies aim. 1 = trained soldiers, 2 = experts, 0.5 = conscripts.", new AcceptableValueRange<float>(0.2f, 3f)));
+            "How well enemies shoot: how exactly they aim, and how wide their bullets spread. 1 = trained soldiers, 2 = experts (half " +
+            "the spread), 0.5 = conscripts (twice the spread).", new AcceptableValueRange<float>(0.2f, 3f)));
         SettleTime = Config.Bind("Aim", "SettleTime", 0.7f, new ConfigDescription(
             "How long (seconds) an enemy needs to settle its aim after peeking out or finding you (first shots are the worst).",
             new AcceptableValueRange<float>(0.1f, 3f)));
         MovingTarget = Config.Bind("Aim", "MovingTargetPenalty", 1f, new ConfigDescription(
-            "How much harder you are to hit while running, sliding or rolling. 0 = no difference.", new AcceptableValueRange<float>(0f, 3f)));
+            "How far an enemy's aim falls behind you when you move across its line of fire: little with a pistol or an SMG, more the " +
+            "heavier its gun and the further away you are. 0 = not at all, 2 = twice as far.", new AcceptableValueRange<float>(0f, 3f)));
         GunSpread = Config.Bind("Aim", "GunSpread", 0.3f, new ConfigDescription(
             "How much of the game's own random spread fighting enemies' bullets get (on top of their aim). 1 = the game's, " +
             "0.5 = half, 0 = every bullet goes exactly where the gun points. (A shotgun's pellet pattern is set by ShotgunPattern.)",
@@ -251,30 +251,16 @@ public class Plugin : BasePlugin
         SpreadLimit = Config.Bind("Aim", "SpreadLimit", 1f, new ConfigDescription(
             "The game's spread grows with every shot of a burst; this caps how wide it may get for each weapon class " +
             "(1 = rifle 1.4 degrees, SMG and machine gun 2.2, pistol 1.6, sniper 0.12, shotgun 0.8 for the pattern's centre). " +
-            "2 = twice as wide, 0.5 = half.", new AcceptableValueRange<float>(0.25f, 4f)));
+            "2 = twice as wide, 0.5 = half. That's at Skill 1.", new AcceptableValueRange<float>(0.25f, 4f)));
         ShotgunPattern = Config.Bind("Aim", "ShotgunPattern", 2.5f, new ConfigDescription(
             "How wide an enemy shotgun's pellets spread around where it aims (degrees to the edge of the pattern). " +
             "2.5 = about 0.45 m at 10 m, so most pellets hit up close and some still hit at 20 m. The game's own patterns " +
             "are much wider (their width is written to the log).", new AcceptableValueRange<float>(0.5f, 15f)));
-        GameSnipers = Config.Bind("Aim", "AccurateGameSnipers", true,
-            "The game's own snipers (the ones that watch an area and put a laser on you before they fire) shoot exactly " +
-            "where their laser is, with a scoped rifle's tiny spread instead of the game's. Moving still beats the laser.");
-        LeadTargets =Config.Bind("Aim", "LeadMovingTargets", true,
-            "Enemies predict where you'll be from your speed and direction (and your fall, in a jump) and shoot there, so " +
-            "running in a straight line doesn't save you, changing direction does. Off = they shoot where they last saw you " +
-            "and trail behind you when you run.");
         TrackingDelay = Config.Bind("Aim", "TrackingDelay", 0.15f, new ConfigDescription(
             "How far behind events an enemy's eyes and hands are (seconds). It aims from where it saw you this long ago and " +
-            "predicts forward from there, so a sudden change of direction beats its prediction for about this long. " +
-            "0 = they follow you perfectly.", new AcceptableValueRange<float>(0f, 0.4f)));
-        CornerAim = Config.Bind("Aim", "AimAtCorners", true,
-            "When you're out of sight, each enemy aims at the corner you'd come round: the furthest point it can still see " +
-            "on the way to where you were last seen. Its covering fire goes there too (when that's near where you were), and " +
-            "when you show up right there it's already on target. Off = they aim at where you were last seen, often a wall.");
-        TurnToFire = Config.Bind("Aim", "TurnTowardFire", true,
-            "A bullet of yours passing close to an enemy that can't see you makes it look where the shot came from (and " +
-            "notice you there); a squad that had lost you then knows roughly where you are. From a suppressed gun they only get the " +
-            "rough direction.");
+            "predicts forward from there, so a sudden change of direction beats its prediction for about this long. That's with an " +
+            "assault rifle at 20 m: it's shorter the lighter its gun and the closer you are, and longer the heavier and the further. " +
+            "0 = no delay.", new AcceptableValueRange<float>(0f, 0.4f)));
 
         LookAway = Config.Bind("Cover", "ShootWhileYouLookAway", true,
             "An enemy peeking out keeps shooting while you look elsewhere (up to 4 s longer) and ducks sooner when you look " +
@@ -293,7 +279,7 @@ public class Plugin : BasePlugin
             "Your bullets pin enemies down. Every shot that passes close to an enemy's head (or hits the cover right in front " +
             "of it) adds to how suppressed it is: a little = worse aim; medium = shorter peeks, longer in cover, no moving up " +
             "or flanking; heavy = it stays down behind cover, gives no covering fire and throws no grenade (but still shoots " +
-            "back up close). It wears off when you stop. Off = your near misses do nothing.");
+            "back up close). It wears off when you stop. The CIA agent only aims worse. Off = your near misses do nothing.");
         SuppressionStrength = Config.Bind("Suppression", "Strength", 1f, new ConfigDescription(
             "How much each near miss counts. 2 = they're pinned down twice as fast, 0.5 = half.",
             new AcceptableValueRange<float>(0.25f, 3f)));
@@ -304,7 +290,7 @@ public class Plugin : BasePlugin
         SprintSpeed = Config.Bind("Movement", "SprintSpeed", 9f, new ConfigDescription(
             "How fast (metres per second) enemies run when they run: to cover, across open ground, after you, away from you. " +
             "Above about 3 m/s the game switches them from their walk to their run animation, which plays faster up to " +
-            "about 10 m/s (beyond that their feet slide). You run at about 10.5. 0 = the game's own speed.",
+            "about 10 m/s (beyond that their feet slide). You run at about 10.5. Iskander never runs faster than 8. 0 = the game's own speed.",
             new AcceptableValueRange<float>(0f, 12f)));
         CombatMoveSpeed = Config.Bind("Movement", "CombatMoveSpeed", 6f, new ConfigDescription(
             "How fast (metres per second) fighting enemies move for short repositioning and stepping out to peek. " +

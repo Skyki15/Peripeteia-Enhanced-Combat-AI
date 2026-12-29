@@ -53,6 +53,7 @@ internal sealed partial class TacSoldier
     private float PeekEnd(float now)
     {
         float end = _peekUntil + (_leanLow ? LowLean : 0f);
+        if (Agile && Visible && YouReload(now)) return Mathf.Max(end, now + 0.2f);
         if (!Plugin.LookAway.Value || !Visible || !FightingPlayer) return end;
         if (!Watched)
         {
@@ -82,7 +83,7 @@ internal sealed partial class TacSoldier
     /// </summary>
     private bool StandWhileUnwatched(float now)
     {
-        if (!Plugin.LookAway.Value || !Visible || Watched || !FightingPlayer || PinTier >= 2 || Dist > CurrentBand.Max ||
+        if (!Plugin.LookAway.Value || !Visible || Watched || !FightingPlayer || HeldDown >= 2 || Dist > CurrentBand.Max ||
             now < _openStandBlockUntil)
         {
             _openStandSince = -1f;
@@ -119,7 +120,7 @@ internal sealed partial class TacSoldier
     /// </summary>
     public void ShotAt(Vector3 origin, float pass, float now, bool quiet)
     {
-        if (!Plugin.TurnToFire.Value || Visible || pass > 2.5f) return;
+        if (Visible || pass > 2.5f) return;
         if (Squad is { TargetUp: true } && !FightingPlayer) return;
         float dist = Vector3.Distance(origin, Tr.position);
         // Where it thinks the shot came from: roughly (a metre or two off at range).
@@ -169,11 +170,12 @@ internal sealed partial class TacSoldier
         if (State == Tac.Close)
         {
             if (!on) LeaveClose(now, "switched off");
+            else if (Pushing) return;
             else if (Dist > range + 5f) LeaveClose(now, $"{Dist:0} m away now");
             else if (now - LastSaw > 4f) LeaveClose(now, "lost sight of you");
             return;
         }
-        if (!on || Dist > range || !(Visible || now - LastSaw < 1.5f) || State is Tac.Reload or Tac.Throw) return;
+        if (!on || Dist > range || !(Visible || now - LastSaw < 1.5f) || State is Tac.Reload or Tac.Throw || StaysDown(now)) return;
         if (_query != null)
         {
             _query.Cancelled = true;
@@ -206,9 +208,19 @@ internal sealed partial class TacSoldier
         AimAtTarget(false);
         var tgt = Squad.Target;
         bool reloading = tgt != null && tgt.Reloading;
-        if (Aggressive && PinTier < 3)
+        if (PushOn(now, me)) return;
+        if (Visible && GunShut(now) && now - _shutSince > 0.3f)
         {
-            // Pushers: in while it can't shoot back or can't be seen, otherwise walk in shooting, to about 4 m.
+            // Something is right in front of its gun: a few steps back it can shoot over it or past it. A pusher, and one
+            // with no room behind it, goes round.
+            if (!Aggressive) BackStep(now, me);
+            if (Aggressive || !_backing) MoveTo(Toward(me, 2.5f), 2);
+            _wantFire = Settled(now) && BurstAllows(now, false);
+            return;
+        }
+        if ((Aggressive || (Agile && reloading && !KeepsAway)) && HeldDown < 3)
+        {
+            // Pushers, and every CIA agent while you reload: in while it can't shoot back or can't be seen, otherwise walk in shooting, to about 4 m.
             if (!Visible || reloading) MoveTo(Toward(me, 2.5f), Visible ? 1 : 2);
             else if (Dist > 4.5f) MoveTo(Toward(me, 4f), 1);
             else Stay(me, false);
@@ -222,7 +234,7 @@ internal sealed partial class TacSoldier
         {
             // Careful ones (and pinned-down pushers): a few steps back right after spotting the target or when it's
             // too close, otherwise stand and shoot.
-            if (now - _visSince < 1f || Dist < CurrentBand.Min || PinTier >= 3) BackStep(now, me);
+            if (now - _visSince < 1f || Dist < CurrentBand.Min || HeldDown >= 3) BackStep(now, me);
             else Stay(me, false);
         }
         _wantFire = Visible && Settled(now) && BurstAllows(now, false);

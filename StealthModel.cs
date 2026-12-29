@@ -53,6 +53,22 @@ internal static class StealthModel
     private static readonly float[] LitRanges = { 30f, 30f, 35f, 45f };
     private static readonly float[] StepRanges = { 5f, 5f, 8f, 20f };
     private const float MaxStepRange = 35f;
+    // The same for a Topielec: blind, but it hears far better. Sneaking helps against it as much as against anyone.
+    private static readonly float[] BlindStepRanges = { 5f, 5f, 16f, 35f };
+    private const float MaxBlindStepRange = 50f;
+    /// <summary>How much farther a Topielec hears everything else that isn't a gunshot or a blast.</summary>
+    public const float BlindHears = 1.5f;
+    /// <summary>A silenced shot, which nobody else hears: only from this near, and by this many metres per metre in the wrong place.</summary>
+    public const float BlindSilenced = 15f, BlindMuddle = 0.25f;
+
+    /// <summary>
+    /// How far a Topielec hears her jump (nobody else does): as far as the game itself makes the noise of it carry, which is between
+    /// her running and her sprinting.
+    /// </summary>
+    public static float BlindJumpRange(float loudness) => 20f * Math.Max(0f, loudness);
+
+    /// <summary>How far it hears her reload: magazines and bolts click, but that's quieter than a silenced shot.</summary>
+    public const float BlindReload = 12f;
 
     /// <summary>How far away a calm enemy notices you in complete darkness at this speed.</summary>
     public static float DarkRange(float speed) => At(DarkRanges, speed);
@@ -66,6 +82,13 @@ internal static class StealthModel
     {
         float r = crouched ? StepRanges[0] : At(StepRanges, speed);
         return Math.Min(r * (float)Math.Sqrt(Math.Max(0f, Math.Min(3f, floor))) * Math.Max(0f, loudness), MaxStepRange);
+    }
+
+    /// <summary>The same as a Topielec hears it (or anyone else's step, by how fast they go).</summary>
+    public static float BlindStepRange(float speed, float floor, bool crouched, float loudness)
+    {
+        float r = crouched ? BlindStepRanges[0] : At(BlindStepRanges, speed);
+        return Math.Min(r * (float)Math.Sqrt(Math.Max(0f, Math.Min(3f, floor))) * Math.Max(0f, loudness), MaxBlindStepRange);
     }
 
     /// <summary>
