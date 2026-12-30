@@ -616,7 +616,7 @@ internal static class Patches
                 int st = (int)setStatus;
                 if (st is 8 or 12 or 13 or 14 or 15 or 16 or 17) return true;
                 var ss = Director.Find(__instance);
-                return ss?.Squad == null || !ss.Squad.Search.Active;
+                return ss?.Squad == null || !(ss.Squad.Search.Active || ss.Knows);
             }
             // "Following" runs to where the target was last seen: not while their own grenade is about to go off there.
             if (Plugin.AvoidFriendlyFire.Value && Grenades.AnyLive && Grenades.Near(Allies.Of(__instance), __instance.LKP)) return false;

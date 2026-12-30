@@ -18,6 +18,8 @@ internal sealed class TacSquad
 
     public readonly int Faction, Id;
     public readonly bool AdHoc;
+    /// <summary>Of one who keeps what he knows to himself (Npc.Tracks): nobody else joins it.</summary>
+    private bool _alone;
     public readonly List<TacSoldier> Members = new();
 
     public TargetInfo Target;
@@ -64,7 +66,8 @@ internal sealed class TacSquad
         var ec = s.Ec;
         int faction = ec.FactionNo, id = ec.squad;
         TacSquad sq = null;
-        if (id > 0)
+        if (s.Self.Tracks) sq = new TacSquad(faction, -1, true) { _alone = true };
+        else if (id > 0)
         {
             foreach (var x in All)
                 if (!x.AdHoc && x.Faction == faction && x.Id == id) { sq = x; break; }
@@ -75,7 +78,7 @@ internal sealed class TacSquad
             var tgt = ec.currentTarget;
             foreach (var x in All)
             {
-                if (!x.AdHoc || x.Faction != faction || x.Members.Count == 0) continue;
+                if (!x.AdHoc || x._alone || x.Faction != faction || x.Members.Count == 0) continue;
                 if (Util.FlatDist(x.Centroid, s.Tr.position) > 25f) continue;
                 if (x.Target != null && Util.Alive(tgt) && x.Target.Key != tgt.Pointer) continue;
                 sq = x;

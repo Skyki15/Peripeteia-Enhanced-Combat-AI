@@ -111,6 +111,30 @@ internal sealed class CornerWatch
         return onPath;
     }
 
+    /// <summary>
+    /// For one who waits there with his gun (Iskander behind his cover): where to aim so that you come into it, and how far you have to go
+    /// along the ground to him. Right at the end of his own wall that's the way past it, not the place on the floor. False: nowhere.
+    /// </summary>
+    public bool ComesOut(TacSoldier s, Vector3 her, out Vector3 aim, out float way)
+    {
+        aim = her;
+        way = 0f;
+        if (!Util.Alive(s.Agent)) return false;
+        int tests = 0;
+        var eye = s.Feet + Vector3.up * (BodyHeights.Shoot * s.Size);
+        _length = -1f;
+        if (!Find(s, s.Feet, eye, her, ref tests, out var pt) || _length < 0f) return false;
+        way = _length;
+        var to = Util.Flat(pt - eye);
+        float far = to.magnitude;
+        if (far < 0.1f) return false;
+        aim = new Vector3(eye.x, pt.y + AimHeight, eye.z) + to / far * Mathf.Max(far, AimFar);
+        return true;
+    }
+
+    private const float AimFar = 2.5f;
+    private float _length;
+
     private static readonly Vector3[] Offsets = new Vector3[6];
 
     /// <summary>The nearest spot beside <paramref name="lkp"/> (walkable straight from it) that the soldier can see.</summary>
@@ -157,6 +181,7 @@ internal sealed class CornerWatch
         float len = 0f;
         for (int i = 1; i < n; i++) len += Vector3.Distance(_corners[i - 1], _corners[i]);
         if (len > 90f) return false;
+        _length = len;
 
         // The last corner it can see, counting back from the target's end (where the target will come from).
         int k = -1, lowest = Mathf.Max(1, n - 12);
@@ -230,7 +255,9 @@ internal static class Stats
     /// <summary>Enemies with a blade (Soldier.Melee.cs): what they did, and the seconds they circled, waited for their turn and were in reach.</summary>
     public static int Charges, Hidden, Blows, StepsBack, Followed, NoWays, Stalks;
     /// <summary>Grenades of a swordsman (Soldier.Nades.cs), and how often he leapt right after one.</summary>
-    public static int Nades, NadeLeaps, OpenNades, EmptyNades, AtGuards, Misses;
+    public static int Nades, NadeLeaps, OpenNades, EmptyNades, AtGuards, Misses, Heals;
+    /// <summary>His shotgun (Soldier.Load.cs): how often he went to reload it, and how often he got it done.</summary>
+    public static int Loads, LoadsSeen, Loaded, Ambushes, Ambushed;
     public static float Circled, Waited, InReach;
     public static float LookAwaySeconds, CoverSeconds;
     private static float _next = 60f;
@@ -272,7 +299,8 @@ internal static class Stats
         if (Charges + Blows + Nades + OpenNades > 0)
             Plugin.L.LogInfo($"Blades so far: {Hidden} times behind cover on the way to you, {Charges} charges, {Blows} rows of blows, {StepsBack} steps back; {Circled:0} s going round you " +
                              $"({Waited:0} s of it waiting for the others), {InReach:0} s within reach of you; {Stalks} times one let you get away for a leap, {Followed} times one ran after you " +
-                             $"out of sight, {NoWays} times there was no way to you. {Nades} grenades at somebody in cover, {NadeLeaps} times a leap came right after it. {OpenNades} grenades at somebody in the open; {EmptyNades} of them all because your gun was empty. {AtGuards} times one went round your guard, {Misses} times one saw you miss him.");
+                             $"out of sight, {NoWays} times there was no way to you. {Nades} grenades at somebody in cover, {NadeLeaps} times a leap came right after it. {OpenNades} grenades at somebody in the open; {EmptyNades} of them all because your gun was empty. {AtGuards} times one went round your guard, {Misses} times one saw you miss him, {Heals} times one saw you heal. " +
+                             $"{Loads} times one with an empty shotgun went to reload it, {LoadsSeen} of them as he saw you heal or back off, {Loaded} times it was loaded then. {Ambushes} times he waited with it for you to come, {Ambushed} times you came out then.");
         if (Topielec.Told() is { } told) Plugin.L.LogInfo(told);
         if (AgentBody.Any)
             Plugin.L.LogInfo($"CIA agent so far: {AgentBody.Steps} side steps, {AgentBody.CoverSteps} of them into cover and {AgentBody.CloserSteps} toward it ({AgentBody.StepShots} shots in them), {AgentBody.Rolls} rolls " +

@@ -22,10 +22,12 @@ namespace EnhancedCombatAI;
 /// </summary>
 internal sealed partial class TacSoldier
 {
-    // Metres over the ground: from nearer he comes with his blade; you're farther away: that's for his leap (Melee Overhaul: LeapFrom); as
-    // far as he throws (to where you're going); you came so near: he lets it be; and so much farther away than his leap at your back
-    // needs (Melee Overhaul: LeapUnseen) he waits for you to come out.
-    private const float NadeNear = 8f, NadeFrom = 20f, NadeFar = 26f, NadeBreak = 6f, LeapUnseen = 10f, WatchSpare = 1.2f;
+    // Metres over the ground to you: from nearer he comes with his blade; you're farther away: that's for his leap (Melee Overhaul:
+    // LeapFrom). (Both the user's numbers, 2026-12-29.)
+    private const float NadeNear = 10f, NadeFrom = 25f;
+    // Metres to where it lands (to where you're going): at least, and as far as he throws; you came so near: he lets it be; and so much
+    // farther away than his leap at your back needs (Melee Overhaul: LeapUnseen) he waits for you to come out.
+    private const float LandsNear = 8f, LandsFar = 30f, NadeBreak = 6f, LeapUnseen = 10f, WatchSpare = 1.2f;
     private const float SeesEmpty = 0.25f;  // seconds until he has seen that your gun is empty
     private const float LoadsFor = 0.8f;    // seconds that your reload must still take: he's open while he throws
     private const float LeapsSoon = 1.5f;   // seconds that he holds a grenade back for a leap at your back
@@ -72,7 +74,7 @@ internal sealed partial class TacSoldier
             var legs = at + Vector3.up * 0.7f;
             behind = HerSpeed.magnitude < 4.5f && Rays.Blocked(eye, legs, out float hd) && Vector3.Distance(eye, legs) - hd < 2.5f;
         }
-        else if (Squad.LostFor < HidesFor)
+        else if (Unseen < HidesFor)
         {
             at = Squad.LostFor < 0.35f ? Squad.Lkp : Along(Squad.Lkp, Vector3.ClampMagnitude(Util.Flat(Squad.LastSeenVelocity) * 0.6f, 3.5f));
             var chest = at + Vector3.up;
@@ -125,7 +127,7 @@ internal sealed partial class TacSoldier
 
     /// <summary>He's behind his own cover while your gun is empty, and you're near enough for a grenade, or far enough away for his leap: out he comes.</summary>
     private bool ComesOut(float now) =>
-        GunEmpty(now) && Squad.LostFor < 2f && ((Dist is > NadeNear and <= NadeFrom && OpenNade(now)) || (MeleeLink.Leap(Ec, out float from, out float wait) && Dist > from && wait <= 0f));
+        GunEmpty(now) && Unseen < 2f && ((Dist is > NadeNear and <= NadeFrom && OpenNade(now)) || (MeleeLink.Leap(Ec, out float from, out float wait) && Dist > from && wait <= 0f));
 
     private float _leapSince = -1f;
 
@@ -215,6 +217,7 @@ internal sealed partial class TacSoldier
     {
         if (!Plugin.UseGrenades.Value || Self.Grenades <= 0 || GrenadesLeft <= 0 || now < _kit.NadeRest) return false;
         if (_striking || Duel is not (Duel.Charge or Duel.Approach or Duel.Hide or Duel.Follow or Duel.Stalk)) return false;
+        if (LoadsFirst(now)) return false; // (his shotgun: Soldier.Load.cs)
         float far = Util.FlatDist(me, Squad.ThreatFeet);
         if (far < NadeNear || far > NadeFrom) return false;
         WatchCover(now, me);
@@ -228,7 +231,7 @@ internal sealed partial class TacSoldier
             at = WhereYouGo(me, NadeWindUp);
         }
         far = Util.FlatDist(me, at);
-        if (far > NadeFar || far < NadeNear) return false;
+        if (far > LandsFar || far < LandsNear) return false;
         if (!open)
         {
             _weighs = now + 0.1f;
@@ -271,7 +274,7 @@ internal sealed partial class TacSoldier
         _nadeStands = !open && Duel == Duel.Approach && _hidAt >= 0f;
         Turn(Duel.Throw, now, (empty ? _armsLoads ? "you reload, " : "your gun is empty, " : "")
             + (open ? _away == Flees.Looking ? "you back away and look at him: a grenade" : "you're in the open: a grenade"
-                : Visible ? "you're behind something: a grenade" : $"you're in cover, out of sight for {Squad.LostFor:0.0} s: a grenade"));
+                : Visible ? "you're behind something: a grenade" : $"you're in cover, out of sight for {Unseen:0.0} s: a grenade"));
         if (empty) Stats.EmptyNades++;
         return true;
     }
@@ -330,7 +333,7 @@ internal sealed partial class TacSoldier
             return;
         }
         if (_nadeStands) Stay(me, false);
-        else if (_nadeOpen && Dist > NadeNear - 1f)
+        else if (_nadeOpen && Dist > LandsNear - 1f)
         {
             MoveTo(Squad.ThreatFeet, 3);
             SpeedOverride = ComesAfter;
@@ -343,7 +346,7 @@ internal sealed partial class TacSoldier
         if (_nadeOpen && Visible && _nadeStep == 0 && now < _nadeGoes + 0.05f)
         {
             var on = WhereYouGo(me, 0f);
-            if (Util.FlatDist(me, on) is > NadeNear - 1f and < NadeFar + 2f && !Grenades.Near(Self, on, NadeSpace) && Grenades.Plan(from, on + Vector3.up * 0.15f, ref _nadeStep, out _, out _, _nadeArc) == Arc.Clear) _nadeSpot = on;
+            if (Util.FlatDist(me, on) is > LandsNear - 1f and <= LandsFar && !Grenades.Near(Self, on, NadeSpace) && Grenades.Plan(from, on + Vector3.up * 0.15f, ref _nadeStep, out _, out _, _nadeArc) == Arc.Clear) _nadeSpot = on;
             _nadeStep = 0;
         }
         string why = !_nadeOpen && Visible && Util.FlatDist(Squad.ThreatFeet, _nadeSpot) > SlipsAway ? "you're out of there" : NadeWouldHit(); // (somebody may have run there meanwhile)
@@ -395,7 +398,7 @@ internal sealed partial class TacSoldier
     }
 
     /// <summary>So far from you he waits: his leap has to have room.</summary>
-    private float KeepOff => MeleeLink.Leap(Ec, out _, out _) ? LeapUnseen + WatchSpare : NadeNear;
+    private float KeepOff => MeleeLink.Leap(Ec, out _, out _) ? LeapUnseen + WatchSpare : LandsNear;
 
     private Vector3 _watch;
     private int _watchNo;

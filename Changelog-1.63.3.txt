@@ -1,0 +1,6 @@
+1.63.3 - Iskander uses a shotgun and no longer loses you (get Melee Overhaul 1.5.11 too)
+- Once the fight has started he always knows where you are
+- He reloads his shotgun in cover, and shoots if you come for him there
+- He leaps from 26 to 40 metres away and throws grenades from 10 to 25
+- He no longer goes from cover to cover
+- Fixed: patrolling enemies in the arena walked with running legs

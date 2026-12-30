@@ -25,6 +25,8 @@ internal sealed class Walker
     public int Node;
     public bool Calm, Looking;
     public float Pace, StartAt, SetOff, MovedAt;
+    /// <summary>What is left of a run in its legs (Legs.Walk).</summary>
+    public float Legs;
     public Vector3 MovedFrom;
 }
 
@@ -297,6 +299,7 @@ internal static class Patrol
             // Just come in, or done with what it was after: its round starts from wherever it is now.
             w.Calm = true;
             w.At = w.To = w.Prev = -1;
+            w.Legs = 9f;
             w.StartAt = now + Util.Rand(0.5f, 2f);
         }
         w.Looking &= st == EnemyController.AIStatus.lookingaround;
@@ -327,8 +330,10 @@ internal static class Patrol
             else GiveUp(w, "something is in the way");
             return;
         }
-        // The game's patrols do 1 m/s, a stroll. Its walk animation keeps up with the speed up to 2 m/s.
-        if (st == EnemyController.AIStatus.patrolling && ec.speedMode == 1 && ec.agentSpeed > 0.01f) n.Agent.speed = w.Pace;
+        // The game's patrols do 1 m/s, a stroll. Its walk animation keeps up with the speed up to 2 m/s, once its legs stay a walk's.
+        if (st != EnemyController.AIStatus.patrolling || ec.speedMode != 1 || ec.agentSpeed <= 0.01f) return;
+        n.Agent.speed = w.Pace;
+        Legs.Walk(ec, ref w.Legs);
     }
 
     /// <summary>Everyone who isn't on the player's side and has no route of its own.</summary>

@@ -165,6 +165,9 @@ internal sealed class CoverQuery
     public float Within = float.MaxValue;
     /// <summary>Approach: how far it is to the target from here, along the ground.</summary>
     public float Way;
+    /// <summary>For one with a blade, who won't shoot from there: on his way to the target, or to reload his shotgun.</summary>
+    public bool Hides => Mode == CoverMode.Approach || Loads;
+    public bool Loads => Mode == CoverMode.Reload && S.Blade;
     // Diagnostics for the decision log.
     public int Generated, Open, Thin, Low, Full, Peekable, Leans, PathTried, PathFailed;
 }
@@ -229,7 +232,7 @@ internal static class CoverSearch
             ThreatChest = sq.ThreatCenter,
             SquadCenter = sq.Centroid,
             Band = s.CurrentBand,
-            Radius = mode == CoverMode.Reload ? Mathf.Min(10f, Plugin.CoverRadius.Value) : Plugin.CoverRadius.Value,
+            Radius = mode == CoverMode.Reload && s.Blade ? TacSoldier.LoadRun : mode == CoverMode.Reload ? Mathf.Min(10f, Plugin.CoverRadius.Value) : Plugin.CoverRadius.Value,
             Started = Time.time,
             // A flank is only worth it with a line of fire; calm repositioning likewise. Urgent moves take any cover.
             NeedLineOfFire = mode == CoverMode.Flank || (!emergency && mode is CoverMode.Hold or CoverMode.Advance),
@@ -271,7 +274,7 @@ internal static class CoverSearch
     {
         if (q.Phase == 0)
         {
-            if (q.Mode == CoverMode.Approach)
+            if (q.Hides)
             {
                 if (_wayAt == Time.frameCount) return false; // many looks at the ground: one of these a frame
                 _wayAt = Time.frameCount;
@@ -322,6 +325,9 @@ internal static class CoverSearch
         {
             case CoverMode.Hold:
                 Rings(q, me, true, mask, new[] { 1.5f, 3.5f, 6f, 9f, 13f, 17f }, 8);
+                break;
+            case CoverMode.Reload when q.Loads:
+                Around(q, mask);
                 break;
             case CoverMode.Reload:
                 Rings(q, me, true, mask, new[] { 1.5f, 3.5f, 6f, 9f }, 8);
@@ -401,14 +407,29 @@ internal static class CoverSearch
                     p.y = Marks[i].y;
                 }
                 if (left > q.Way - 1f) continue; // no nearer than he is
-                if (!NavMesh.SamplePosition(p, out NavMeshHit hit, 1.5f, mask) || !NavMesh.FindClosestEdge(hit.position, out NavMeshHit edge, mask)) continue;
-                if (edge.distance > 2.2f || Vector3.Dot(Util.Flat(edge.normal), Util.FlatDir(edge.position, q.Threat)) > -0.1f) continue;
-                if (!NavMesh.SamplePosition(edge.position + edge.normal * 0.45f, out hit, 0.7f, mask)) continue;
                 int first = q.Cands.Count;
-                Add(q, hit.position);
+                BehindEdge(q, p, mask);
                 if (q.Cands.Count > first) q.Cands[first].Left = left;
             }
         }
+    }
+
+    /// <summary>The same all round him, as far as he'd go to reload.</summary>
+    private static void Around(CoverQuery q, int mask)
+    {
+        const float Grid = 2.5f;
+        float dx = Util.Rand(0f, Grid), dz = Util.Rand(0f, Grid);
+        for (float x = dx - q.Radius; x < q.Radius; x += Grid)
+            for (float z = dz - q.Radius; z < q.Radius; z += Grid)
+                if (x * x + z * z < q.Radius * q.Radius) BehindEdge(q, q.Me + new Vector3(x, 0f, z), mask);
+    }
+
+    /// <summary>The foot of the wall or crate next to that place, if that side of it is turned away from the target.</summary>
+    private static void BehindEdge(CoverQuery q, Vector3 p, int mask)
+    {
+        if (!NavMesh.SamplePosition(p, out NavMeshHit hit, 1.5f, mask) || !NavMesh.FindClosestEdge(hit.position, out NavMeshHit edge, mask)) return;
+        if (edge.distance > 2.2f || Vector3.Dot(Util.Flat(edge.normal), Util.FlatDir(edge.position, q.Threat)) > -0.1f) return;
+        if (NavMesh.SamplePosition(edge.position + edge.normal * 0.45f, out hit, 0.7f, mask)) Add(q, hit.position);
     }
 
     private static readonly Vector3[] Marks = new Vector3[7];
@@ -486,7 +507,7 @@ internal static class CoverSearch
             return;
         }
 
-        if (q.Mode == CoverMode.Approach)
+        if (q.Hides)
         {
             // Only to hide behind for a moment: standing if it's high enough, else crouched.
             c.Kind = Covers(c.Pos + Vector3.up * (BodyHeights.Top * size), q.ThreatEye) ? CoverKind.Full : CoverKind.Low;
@@ -687,6 +708,7 @@ internal static class CoverSearch
         {
             if (c.Score == float.MinValue) continue;
             if (q.NeedLineOfFire && !c.CanShoot) continue;
+            if (q.Loads && (c.Kind == CoverKind.Low || Util.FlatDist(c.Pos, q.Threat) < 6f)) continue; // (he does it standing, and not beside you)
             c.Score = Score(q, c);
             valid.Add(c);
         }
@@ -695,11 +717,12 @@ internal static class CoverSearch
 
         int mask = s.Agent.areaMask;
         CoverPoint chosen = null;
+        float best = float.MinValue;
         for (int i = 0; i < valid.Count && i < 5; i++)
         {
             var c = valid[i];
             float straight = Util.FlatDist(q.Me, c.Pos);
-            if (straight < 0.7f)
+            if (straight < 0.7f && !q.Loads)
             {
                 c.PathLength = straight;
                 chosen = c;
@@ -713,12 +736,27 @@ internal static class CoverSearch
                 continue;
             }
             c.PathLength = len;
+            if (q.Loads)
+            {
+                // If you run after him: is he done by the time you're there? (The best of the five.)
+                float hers = WayTo(q.Threat, c.Pos, mask, out _);
+                float left = (hers < 0f ? Util.FlatDist(c.Pos, q.Threat) : hers) / LoadHers - len / LoadHis - LoadTakes;
+                float score = c.Score + LoadWorth * Mathf.Clamp(left, -3f, 1f);
+                if (score <= best) continue;
+                best = score;
+                chosen = c;
+                continue;
+            }
             chosen = c;
             break;
         }
 
         Found(q, chosen);
     }
+
+    private const float LoadHers = 10.5f, LoadHis = 8f; // m/s: your sprint, and Iskander's
+    private const float LoadTakes = 2.1f;             // seconds from getting there until the shells are in
+    private const float LoadWorth = 1.5f;             // ... and what one of them is worth to him
 
     /// <summary>
     /// The next hiding place on the way to the target: a good bit nearer to it, not far to go, and as little as possible of the way
@@ -826,6 +864,7 @@ internal static class CoverSearch
         sc -= travel * (q.Mode == CoverMode.Reload ? 0.3f : q.Mode == CoverMode.Flank ? 0.04f : 0.09f);
 
         float dMe = Util.FlatDist(q.Me, q.Threat);
+        if (q.Loads) sc -= 0.4f * Mathf.Max(0f, dMe - dT); // (he backs off for it)
         if (dMe > 3f && dT > 3f && Util.FlatSegmentDistance(q.Threat, q.Me, c.Pos) < 0.5f * Mathf.Min(dMe, dT)) sc -= 2.5f;
 
         sc -= Crowded(q, c);

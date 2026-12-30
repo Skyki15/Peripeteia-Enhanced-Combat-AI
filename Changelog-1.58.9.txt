@@ -1,17 +1,6 @@
-1.58.9 - Topielecs hunt by sound, Iskander fights like a swordsman, enemies aim better, and bullets no longer make them flinch
-- Topielecs and Impalers are blind now. They run straight to a noise and attack the place it came from, so go quiet and step aside. No cover, no squad.
-- They hear very well: your steps, your jumps, your reloading, and up close even silenced shots. Every few seconds they click and find whoever stands close in front of them. From behind you can still sneak up on them.
-- Hit one from far away and it charges at you. They all carry an FK COWS now and fire it from up close.
-- They hunt everyone, so you can lead them into other enemies.
-- Iskander comes up to you from cover to cover, strikes, steps back and circles you. He throws grenades that go off where they hit when your gun is empty or you reload.
-- With Melee Overhaul 1.5.9 or newer he also leaps at you, and circles you behind his guard until you have to reload or miss him.
-- Bullets no longer make enemies flinch, so shooting first doesn't stop them from shooting back. Melee weapons, explosions, fire and gas still do.
-- The closer you are, the easier enemies hit you. The lighter their gun, the better they keep up with you when you move: pistols best, then SMGs, assault rifles, shotguns, sniper rifles, launchers and machine guns.
-- Enemies turn with you when you run round them, shoot at your head when only that shows over a wall, and no longer shoot into a wall right in front of their own gun.
-- Three ways to hold a gun: untrained enemies show the most of themselves, soldiers less, the CIA and NATO the least. They all bring the sights up to the eye to aim.
-- All enemies give more covering fire, and shoot sooner when you come back into view.
-- The CIA agent side steps, dives into cover and jumps aside while he shoots. Nothing hurts him while he rolls. He's in none of the levels: spawn him with the Cheat Menu.
-- The setting Skill also sets how wide enemies' bullets spread. The settings for the arena patrol and four under [Aim] are gone, those things are always on.
-- Fixed: enemies didn't hear you walk, run or sprint in 1.35.0. Now they do.
-- Fixed: women, who can't crouch in this game, took cover behind low walls.
-- Fixed: the distances of the range rings were too far left and right to see.
+1.58.9 - Topielecs are blind now and hunt you by sound
+- Iskander fights like a real swordsman (get Melee Overhaul 1.5.10 too)
+- Bullets no longer make enemies flinch
+- Enemies aim better: the closer you are, the easier they hit you
+- The CIA agent side steps, dive rolls and jumps (spawn him with the Cheat Menu)
+- Fixed: enemies didn't hear your steps

@@ -19,7 +19,7 @@ internal enum Duel
     Circle,
     /// <summary>Lost sight of it: runs after it, to where it was going, and looks round there.</summary>
     Follow,
-    /// <summary>Still far from it: works his way up to it from cover to cover.</summary>
+    /// <summary>Still far from it: works his way up to it from cover to cover (not one whose sword stops bullets).</summary>
     Approach,
     /// <summary>You run from him and he could leap at you (Melee Overhaul): he lets you get far enough away for it.</summary>
     Stalk,
@@ -27,13 +27,16 @@ internal enum Duel
     Hide,
     /// <summary>You're in cover: a grenade, and then he waits for you to come out (Soldier.Nades.cs).</summary>
     Throw,
+    /// <summary>You're out of his sight and his shotgun is empty: into cover, to reload it (Soldier.Load.cs).</summary>
+    Load,
 }
 
 /// <summary>
 /// The fight of an enemy with a sword or a bayonet. To the game that's a gun with a single round and no damage, whose "reload" is the
 /// blow, so he was led like a rifleman: he took cover from you, leaned round corners with his sword, kept his distance and went into
-/// hiding to "reload". Now he comes for you: from cover to cover, and the last few metres at a run. This decides where he goes and when he goes in; how he strikes and guards is the
-/// game's, or Melee Overhaul's (MeleeLink).
+/// hiding to "reload". Now he comes for you: from cover to cover, and the last few metres at a run; Iskander, whose sword stops bullets
+/// (Melee Overhaul), at a run all the way (the user's wish, 2026-12-29). This decides where he goes and when he goes in; how he strikes and
+/// guards is the game's, or Melee Overhaul's (MeleeLink).
 /// </summary>
 internal sealed partial class TacSoldier
 {
@@ -67,6 +70,10 @@ internal sealed partial class TacSoldier
 
     private float Reach => _doing == MeleeLink.None ? ThrustReach : SlashReach;
 
+    /// <summary>He guards with Melee Overhaul's moves, against your bullets too: he needs no cover on his way to you.</summary>
+    private bool StopsBullets => Time.time < _stopsTill;
+    private float _stopsTill;
+
     private int _doing, _sees, _thrusts;
     private bool _near, _hidden;
     private float _way, _nextCover, _goesOn, _nextHidden;
@@ -97,9 +104,9 @@ internal sealed partial class TacSoldier
     private void Turn(Duel to, float now, string why)
     {
         if (Duel == to) return;
-        if (Duel is Duel.Hide or Duel.Approach)
+        if (Duel is Duel.Hide or Duel.Approach or Duel.Load)
         {
-            FreeCover();
+            if (to != Duel.Load) FreeCover(); // (he may stay behind the one he has)
             if (_query != null) _query.Cancelled = true;
             _query = null;
         }
@@ -123,6 +130,7 @@ internal sealed partial class TacSoldier
             case Duel.Follow: Stats.Followed++; break;
             case Duel.Stalk: Stats.Stalks++; break;
             case Duel.Hide: Stats.NoWays++; break;
+            case Duel.Load: Stats.Loads++; break;
         }
     }
 
@@ -131,10 +139,14 @@ internal sealed partial class TacSoldier
     {
         float dt = Time.deltaTime;
         _doing = MeleeLink.Doing(Ec);
+        if (_doing != MeleeLink.None) _stopsTill = now + 3f; // (knocked about he has none of them for a moment)
         int saw = _sees;
         _sees = MeleeLink.Sees(Ec);
         if (_sees != saw && _sees == MeleeLink.AtGuard) Stats.AtGuards++;
         if (_sees != saw && _sees == MeleeLink.Missed) Stats.Misses++;
+        if (_sees != saw && _sees == MeleeLink.Heals) Stats.Heals++;
+        _loads = MeleeLink.Loads(Ec, _loadHere);
+        _loadHere = false;
         CurrentBand = new Band { Min = 0f, Ideal = Reach - Inside, Max = Reach + Outside };
         PinTier = 0;
         _wantFire = false;
@@ -157,7 +169,16 @@ internal sealed partial class TacSoldier
                 _threwAt = -99f;
             }
             if (Duel == Duel.Throw) NadeOver(now, "leaps");
-            else if (Duel is Duel.Approach or Duel.Stalk) Turn(Duel.Charge, now, "leaps");
+            else if (Duel is Duel.Approach or Duel.Stalk or Duel.Load) Turn(Duel.Charge, now, "leaps");
+            return;
+        }
+        // Iskander has his shotgun in his hand (Melee Overhaul 1.5.11): it turns him and shoots. Then he goes on with what he was at.
+        if (_doing == MeleeLink.Shooting)
+        {
+            if (Duel == Duel.Throw) NadeOver(now, "shoots");
+            if (Duel == Duel.Load) Ambush(now, me);
+            else if (_loads == MeleeLink.Loading) Stay(me, false);
+            else Stroll(now, me);
             return;
         }
         if (Immobile)
@@ -177,14 +198,20 @@ internal sealed partial class TacSoldier
             }
         }
 
-        bool known = now - LastSaw < 0.6f || Squad.LostFor < 0.35f;
-        if (known || Duel is Duel.Hide or Duel.Approach) FindWay(now, me);
+        bool known = now - LastSaw < 0.6f || (!Knows && Squad.LostFor < 0.35f);
+        if (known || Knows || Duel is Duel.Hide or Duel.Approach) FindWay(now, me);
         float far = Mathf.Max(Dist, _way);
         if (far < RushFrom) _near = true;
         else if (far > RushOver) _near = false;
         WatchAway(now, me);
         WatchGun(now);
         if (Duel != Duel.Throw) LeapOrNade(now, me);
+        if (Duel == Duel.Load || WantsLoad(now))
+        {
+            LoadUp(now, me);
+            AvoidGrenades(now, me);
+            return;
+        }
         if (Duel == Duel.Throw || WantsNade(now, me))
         {
             ThrowNade(now, me);
@@ -200,7 +227,8 @@ internal sealed partial class TacSoldier
         }
         // (Hiding from you he doesn't see you either.)
         if (_noWay && (known || (Duel == Duel.Hide && now - LastSaw < 8f))) Hide(now, me);
-        else if (!known && Duel == Duel.Approach && !_near && now - LastSaw < 8f) Approach(now, me);
+        else if (!known && Duel == Duel.Approach && !_near && (Knows || now - LastSaw < 8f)) Approach(now, me);
+        else if (!known && Knows) ComesFor(now, me);
         else if (!known) Follow(now, me);
         else
         {
@@ -232,12 +260,12 @@ internal sealed partial class TacSoldier
 
     private bool RunsAway(Vector3 me) => Vector3.Dot(HerSpeed, Util.FlatDir(me, Squad.ThreatFeet)) > GetAway;
 
-    /// <summary>A good moment: you reload, look somewhere else, run away from him or have just swung past him.</summary>
+    /// <summary>A good moment: you reload, heal, look somewhere else, run away from him or have just swung past him.</summary>
     private bool OffGuard(Vector3 me)
     {
         var tgt = Squad.Target;
         if (tgt == null || !Visible) return false;
-        return _sees == MeleeLink.Missed || tgt.Reloading || RunsAway(me) || (tgt.Player is not null && tgt.LookDot(Eye() - Vector3.up * 0.35f) < 0.1f);
+        return _sees is MeleeLink.Missed or MeleeLink.Heals || tgt.Reloading || RunsAway(me) || (tgt.Player is not null && tgt.LookDot(Eye() - Vector3.up * 0.35f) < 0.1f);
     }
 
     /// <summary>There's a gun in your hands, not a blade.</summary>
@@ -258,7 +286,7 @@ internal sealed partial class TacSoldier
 
     /// <summary>He runs straight at you now: near enough, or you're not looking, reloading, running away from him or from his grenades.</summary>
     private bool Rushes(Vector3 me) =>
-        _near || RunsAway(me) || (Dist < RushOff && (OffGuard(me) || Time.time < _rushTill || (Squad.Target is { Reloading: true } && Squad.LostFor < 2f)));
+        _near || RunsAway(me) || (Dist < RushOff && (OffGuard(me) || Time.time < _rushTill || (Squad.Target is { Reloading: true } && Unseen < 2f)));
 
     private bool CanHit(Vector3 me)
     {
@@ -370,9 +398,9 @@ internal sealed partial class TacSoldier
     private void Approach(float now, Vector3 me)
     {
         bool empty = ComesOut(now);
-        if (Cover == null || empty || Rushes(me))
+        if (Cover == null || empty || StopsBullets || Rushes(me))
         {
-            Turn(Duel.Charge, now, _near ? "near enough" : empty ? "your gun is empty" : "a good moment");
+            Turn(Duel.Charge, now, StopsBullets ? "his sword stops your bullets" : _near ? "near enough" : empty ? "your gun is empty" : "a good moment");
             _nextCover = now + 1f;
             Charge(now, me);
             return;
@@ -416,7 +444,7 @@ internal sealed partial class TacSoldier
 
     private void Charge(float now, Vector3 me)
     {
-        if (Plugin.UseCover.Value && _query == null && now >= _nextCover && !Rushes(me)) NextCover(now);
+        if (Plugin.UseCover.Value && !StopsBullets && _query == null && now >= _nextCover && !Rushes(me)) NextCover(now);
         if (Dist <= Reach + Outside + 0.7f && !_otherFloor)
         {
             if (MyTurn(now)) Turn(Duel.Strike, now, "got to you");
@@ -446,12 +474,15 @@ internal sealed partial class TacSoldier
         if (_away == Flees.Looking)
         {
             if (_arms == Arms.Ready || now < _openRest) return false; // (neither: he comes after you behind his guard)
-            if (OpenNade(now)) return now - _awaySince > AwayFor && Dist < NadeNear;
+            if (OpenNade(now)) return now - _awaySince > AwayFor && GetsTo(NadeNear, me);
         }
         if (!RunsAway(me) || !MeleeLink.Leap(Ec, out float from, out float wait) || Dist >= from || wait > StalkWait) return false;
-        // (You have to get there in time: otherwise he stays on your heels.)
-        return from - Dist < (Vector3.Dot(HerSpeed, Util.FlatDir(me, Squad.ThreatFeet)) - StalkPace) * StalkFor;
+        return GetsTo(from, me);
     }
+
+    /// <summary>You're nearer than that and get so far away from him in time, if he only walks. (Otherwise he stays on your heels.)</summary>
+    private bool GetsTo(float metres, Vector3 me) =>
+        Dist < metres && metres - Dist < (Vector3.Dot(HerSpeed, Util.FlatDir(me, Squad.ThreatFeet)) - StalkPace) * StalkFor;
 
     private void Stalk(float now, Vector3 me)
     {
@@ -804,6 +835,11 @@ internal sealed partial class TacSoldier
     /// <summary>The place to hide he asked for (null = there's none).</summary>
     private void BladeCover(CoverPoint c)
     {
+        if (State == Tac.Blade && Duel == Duel.Load)
+        {
+            LoadCover(c, Time.time);
+            return;
+        }
         if (State != Tac.Blade || Duel is not (Duel.Hide or Duel.Approach or Duel.Charge)) return;
         if (c == null)
         {

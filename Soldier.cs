@@ -365,6 +365,7 @@ internal sealed partial class TacSoldier
             return;
         }
         _handsOff = false;
+        Track(now);
         Squad.Refresh();
         var me = Feet;
         Dist = Util.FlatDist(me, Squad.ThreatFeet);
@@ -660,6 +661,7 @@ internal sealed partial class TacSoldier
     /// <summary>Before the game's update: while the squad holds after losing the target, keep it in its attack state.</summary>
     public void BeforeGameUpdate()
     {
+        KeepsOn();
         // (Not when the squad's target lies knocked out or dead: then it stands down, see Patches.GunPre.)
         if (Squad != null && Squad.Holding && Squad.TargetUp && Ec.status == EnemyController.AIStatus.attacking && Ec.suspicionLevel < 0.65f)
             Ec.suspicionLevel = 0.65f;
@@ -1327,7 +1329,7 @@ internal sealed partial class TacSoldier
         // [Stealth]: for the player a clear line isn't enough by itself any more. While the squad was in contact it used to
         // keep the contact alive on its own, so darkness and camo did nothing until the line broke.
         bool dark = tgt.Player is not null && Stealth.On;
-        bool perceived = now - _gamePerceived < (dark ? 3f : 5f) || Util.FlatDist(Tr.position, tgt.Feet) < 7f ||
+        bool perceived = Knows || now - _gamePerceived < (dark ? 3f : 5f) || Util.FlatDist(Tr.position, tgt.Feet) < 7f ||
                          (dark ? los && Stealth.MakesOut(Ec, eye, tgt, Visible, now) : Squad.InContact);
         bool vis = los && perceived;
         if (vis && !Visible)
@@ -1870,7 +1872,8 @@ internal sealed partial class TacSoldier
     {
         // gunBehaviour only runs while the game keeps it in its attack state: a second without it = it's doing something
         // else (searching, fleeing, a hurt reaction), so it goes back to the game.
-        if (!Usable || now - LastActive > 1f) return false;
+        // (Iskander doesn't forget you over it: Soldier.Track.cs.)
+        if (!Usable || now - LastActive > (Knows && Ec.status is EnemyController.AIStatus.flinching or EnemyController.AIStatus.shaking ? FlinchFor : 1f)) return false;
         var hp = Ec.health;
         return !(Util.Alive(hp) && (hp.dead || hp.unconcious));
     }

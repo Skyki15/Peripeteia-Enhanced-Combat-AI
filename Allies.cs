@@ -20,6 +20,8 @@ internal sealed class Npc
     public float TopSpeed;
     /// <summary>So many grenades he carries, whatever the setting says (Iskander). 0: as many as everybody.</summary>
     public int Grenades;
+    /// <summary>Once he goes for you he knows where you are all the time (Iskander, Soldier.Track.cs).</summary>
+    public bool Tracks;
     public float Seen, NextInfo, BaseOffset = 0.9f;
     /// <summary>Its position (about 0.9 m above the floor) as of this frame's update.</summary>
     public Vector3 Pos;
@@ -87,6 +89,7 @@ internal static class Allies
             {
                 n.TopSpeed = 8f;
                 n.Grenades = 20;
+                n.Tracks = true;
                 Util.InfoOnce("iskander-pace", $"'{n.Name}' sprints at {Mathf.Min(n.TopSpeed, Plugin.SprintSpeed.Value > 0f ? Plugin.SprintSpeed.Value : n.TopSpeed):0.#} m/s, the others at {Plugin.SprintSpeed.Value:0.#}.");
             }
             if (Topielec.Fits(body, name ?? "")) n.Ears = new Topielec(n);

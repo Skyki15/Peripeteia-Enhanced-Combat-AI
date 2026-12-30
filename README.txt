@@ -1,4 +1,4 @@
-Enhanced Combat AI 1.58.9 (Peripeteia)
+Enhanced Combat AI 1.63.3 (Peripeteia)
 ======================================
 
 In the base game, armed enemies mostly walk at you and shoot. With this mod
@@ -85,22 +85,22 @@ Topielecs
 Enemies with a sword
 - Iskander fights like a swordsman, not like a rifleman: he doesn't keep
   his distance, lean round corners or hide to "reload" his sword.
-- He works his way up to you from cover to cover: he sprints to the next
-  wall or crate nearer to you, prefers ways you can't see, waits there for
-  a moment and goes on. The last 7 metres he runs straight at you, and
-  from up to 12 metres when you reload or look away.
-- Where there's no cover on the way he crosses the open ground at a run,
-  from side to side while you aim a gun at him.
+- With Melee Overhaul 1.5.9 or newer his sword stops your bullets, so he
+  needs no cover: he runs at you across the open ground, from side to side
+  while you aim a gun at him. He only goes into cover to reload his shotgun.
+- Without it he works his way up to you from cover to cover: he sprints to
+  the next wall or crate nearer to you, waits there for a moment and goes
+  on. The last 7 metres he runs straight at you, and from up to 12 metres
+  when you reload or look away.
 - He goes in, strikes, and gets back out of your reach or stays close and
   circles toward your back. Reload, turn your back or run, and he goes
   straight in again.
-- More than 20 metres away from Iskander you're in reach of his leap: he
-  leaps at you as soon as he sees you and you aren't shooting at him
-  (with Melee Overhaul 1.5.9 or newer).
+- From 26 to 40 metres away Iskander leaps at you, as soon as he sees you
+  and you aren't shooting at him (with Melee Overhaul 1.5.11 or newer).
 - Nearer than that he only leaps while you aren't looking at him, from 10
   metres on. Turn your back on him and run, and he slows down and lets
   you get that far.
-- Look at him instead, from 8 to 20 metres away, and he throws a grenade when
+- Look at him instead, from 10 to 25 metres away, and he throws a grenade when
   your gun is empty or you reload, no matter whether you're in cover, in the
   open or on the run. While you could shoot him he doesn't throw: he
   can't block meanwhile. With a blade in your hands he only throws when
@@ -120,6 +120,25 @@ Enemies with a sword
   once.
 - In the middle of a blow he doesn't run along with you: get out of the
   way and it misses.
+- With Melee Overhaul 1.5.11 or newer he has a shotgun with two shells.
+  With it in his hand he walks nearer to you and then round you.
+- When the shotgun is empty and you back off to reload, or heal, he backs
+  off as well: he runs into cover himself, at most 14 metres, and reloads it
+  there. That takes him 3 to 4 seconds. Get to him or shoot at him before
+  that and he breaks it off. He never reloads it in the open in front of
+  you. If you're behind something and there is no cover near him he does it
+  where he stands, when you're far enough away.
+- Once it's loaded he keeps it in his hand. If you come for him he stays
+  behind his cover, aims at the place where you'll come out, and shoots as
+  soon as you do. Come round the corner with your guard up or in a roll, or
+  let him wait: when you don't come nearer for a second or two he puts it
+  away, leaves his cover and comes for you or throws a grenade.
+- Heal less than 6 metres away from him, and he goes straight in. From
+  farther away he shoots at you, if his shotgun is loaded.
+- Once the fight with Iskander has started, he always knows where you are,
+  behind walls and in the dark too, and comes for you. He only loses you
+  when there's no way to you and he hasn't seen you for 25 seconds. Before
+  the fight you can sneak up on him like on anybody else.
 - If there are several with a sword, no more than about two of them attack
   at once. The others wait round you for their turn.
 - When he loses sight of you he runs to where you went and looks for you
@@ -408,7 +427,7 @@ INSTALLATION
 4. Extract this mod's zip into the game folder too, so the mod ends up at
        Peripeteia\BepInEx\plugins\EnhancedCombatAI\EnhancedCombatAI.dll
 5. Start the game. The console (and BepInEx\LogOutput.log) now shows
-       Enhanced Combat AI 1.58.9 loaded.
+       Enhanced Combat AI 1.63.3 loaded.
 
 Steam Deck / Linux (Proton): BepInEx only loads with this in the game's
 launch options (Steam > right-click Peripeteia > Properties > General >
@@ -1080,3 +1099,26 @@ bullets that miss them no longer lead them astray.
 1.58.9 - Topielecs no longer shoot at bullet holes, falling bodies and dropped
 things: they only go there and click. A bullet that strikes right next to one
 makes it charge at you. They face a noise before they fire at it.
+1.59.0 - Iskander no longer loses track of you: once the fight has started he
+knows where you are, behind walls and in the dark too. Sneaking up on him
+before that works as always.
+1.60.0 - Iskander stands still while he shoots his new shotgun (Melee Overhaul
+1.5.11).
+1.61.0 - Iskander walks slowly while he aims his shotgun, and reloads it in
+cover while you're out of his sight (needs Melee Overhaul 1.5.11).
+- Heal in front of him and he goes straight in.
+1.61.1 - Iskander no longer goes from cover to cover: his sword stops your
+bullets anyway (needs Melee Overhaul).
+1.61.2 - Iskander throws his grenades from 17 to 25 metres away (before: 8 to
+20) and leaps from 26 to 30 (needs Melee Overhaul 1.5.11).
+1.61.3 - He throws them from 10 to 25 metres away.
+1.62.0 - When you back off to reload, or heal, Iskander backs off into cover
+and reloads his shotgun there (needs Melee Overhaul 1.5.11).
+1.63.0 - After that he keeps it in his hand: if you come for him he waits
+behind his cover and shoots as soon as you show yourself, else he puts it
+away and comes out (needs Melee Overhaul 1.5.11).
+1.63.1 - Iskander leaps from 26 to 40 metres away (before: 26 to 30).
+1.63.2 - Fixed: patrolling enemies in the arena moved their legs as if they
+were running, at a walking pace. Now they walk.
+1.63.3 - Iskander reloads his shotgun as soon as he's behind his cover, and
+picks cover that takes you longer to get to (needs Melee Overhaul 1.5.11).
