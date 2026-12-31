@@ -12,8 +12,9 @@ internal static class MeleeLink
     /// <summary>What it answers. None: that enemy strikes as the game has it (or the mod isn't there). Shooting: he has a gun in his left hand.</summary>
     public const int None = 0, Ready = 1, Pausing = 2, Striking = 3, Guarding = 4, Leaping = 5, Shooting = 6;
 
-    /// <summary>What he sees in you. AtGuard: your guard is up, he waits before he strikes. Missed: you have just swung past him. Heals: you heal before his eyes.</summary>
-    public const int AtGuard = 1, Missed = 2, Heals = 3;
+    /// <summary>What he sees in you. AtGuard: your guard is up, he waits before he strikes. Missed: you have just swung past him. Heals: you heal before his eyes.
+    /// Flees: you stabbed, rolled away as you did before, and run on, out of his reach: he held his own stab back.</summary>
+    public const int AtGuard = 1, Missed = 2, Heals = 3, Flees = 4;
 
     /// <summary>His shotgun (Loads): it's empty; he's reloading it.</summary>
     public const int Empty = 1, Loading = 2;

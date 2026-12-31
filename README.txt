@@ -1,4 +1,4 @@
-Enhanced Combat AI 1.65.0 (Peripeteia)
+Enhanced Combat AI 1.65.1 (Peripeteia)
 ======================================
 
 In the base game, armed enemies mostly walk at you and shoot. With this mod
@@ -104,7 +104,8 @@ Enemies with a sword
   your gun is empty or you reload, no matter whether you're in cover, in the
   open or on the run. While you could shoot him he doesn't throw: he
   can't block meanwhile. With a blade in your hands he only throws when
-  you're in cover, or when you back away while you look at him.
+  you're in cover, or when you back away while you look at him. If you stab
+  him, roll away and run on, he throws one at once, from 8 metres on.
 - Iskander carries 20 grenades. He throws them low and hard, to where
   you're going, and they go off where they hit. He throws one at a time,
   and in the open at least 8 seconds pass until the next one.
@@ -474,7 +475,7 @@ INSTALLATION
 4. Extract this mod's zip into the game folder too, so the mod ends up at
        Peripeteia\BepInEx\plugins\EnhancedCombatAI\EnhancedCombatAI.dll
 5. Start the game. The console (and BepInEx\LogOutput.log) now shows
-       Enhanced Combat AI 1.65.0 loaded.
+       Enhanced Combat AI 1.65.1 loaded.
 
 Steam Deck / Linux (Proton): BepInEx only loads with this in the game's
 launch options (Steam > right-click Peripeteia > Properties > General >
@@ -1179,3 +1180,5 @@ fires it. The stronger the real round, the more it does.
 KS-23) 20 pellets with 10 damage each.
 - Most rifles and machine guns hit harder, for you and for enemies.
 - Revolvers, anti-tank rifles and the Kiln Gun do less.
+1.65.1 - Stab Iskander, roll away and run on, and he throws a grenade at once
+(needs Melee Overhaul 1.5.14).

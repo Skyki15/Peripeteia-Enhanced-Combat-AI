@@ -20,7 +20,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "community.peripeteia.enhancedcombatai";
     public const string Name = "Enhanced Combat AI";
-    public const string Version = "1.65.0";
+    public const string Version = "1.65.1";
 
     internal static ManualLogSource L;
 

@@ -10,7 +10,8 @@ namespace EnhancedCombatAI;
 /// leap and goes to where he sees them come out; Melee Overhaul leaps as soon as they do. If they don't, he comes for them.
 ///
 /// And when you run away from him while you look at him: to where you're going, one, and none for a while after it. (Show him your back
-/// and he leaps instead.) See WatchAway.
+/// and he leaps instead.) See WatchAway. At once, and from a bit nearer, when you run on out of your roll and he has had to hold
+/// his stab back (Melee Overhaul, MeleeLink.Flees; the user's idea, 2026-12-31): you can't stab him just then.
 ///
 /// Since 2026-12-29: the leap from farther
 /// than NadeFrom, a grenade from nearer, and never while you could shoot him meanwhile. With your gun empty he throws it wherever you
@@ -25,6 +26,7 @@ internal sealed partial class TacSoldier
     // Metres over the ground to you: from nearer he comes with his blade; you're farther away: that's for his leap (Melee Overhaul:
     // LeapFrom). (Both the user's numbers, 2026-12-29.)
     private const float NadeNear = 10f, NadeFrom = 25f;
+    private const float NadeFlees = 8f;     // ... and from here on when you run on out of your roll
     // Metres to where it lands (to where you're going): at least, and as far as he throws; you came so near: he lets it be; and so much
     // farther away than his leap at your back needs (Melee Overhaul: LeapUnseen) he waits for you to come out.
     private const float LandsNear = 8f, LandsFar = 30f, NadeBreak = 6f, LeapUnseen = 10f, WatchSpare = 1.2f;
@@ -216,10 +218,11 @@ internal sealed partial class TacSoldier
     private bool WantsNade(float now, Vector3 me)
     {
         if (!Plugin.UseGrenades.Value || Self.Grenades <= 0 || GrenadesLeft <= 0 || now < _kit.NadeRest) return false;
-        if (_striking || Duel is not (Duel.Charge or Duel.Approach or Duel.Hide or Duel.Follow or Duel.Stalk)) return false;
+        bool flees = _sees == MeleeLink.Flees;
+        if (_striking || (Duel is not (Duel.Charge or Duel.Approach or Duel.Hide or Duel.Follow or Duel.Stalk) && !(flees && Duel is Duel.Strike or Duel.Circle or Duel.Back))) return false;
         if (LoadsFirst(now)) return false; // (his shotgun: Soldier.Load.cs)
         float far = Util.FlatDist(me, Squad.ThreatFeet);
-        if (far < NadeNear || far > NadeFrom) return false;
+        if (far < (flees ? NadeFlees : NadeNear) || far > NadeFrom) return false;
         WatchCover(now, me);
         // (While you can shoot he keeps his guard up. In your hands a blade: only at you in cover, or when you back away from him.)
         bool empty = GunEmpty(now), open = _covered <= 0f;
@@ -227,7 +230,7 @@ internal sealed partial class TacSoldier
         var at = _hides;
         if (open)
         {
-            if (!Visible || !(empty || (_away == Flees.Looking && now - _awaySince >= AwayFor)) || !OpenNade(now) || LeapsInstead(now)) return false;
+            if (!Visible || !(empty || flees || (_away == Flees.Looking && now - _awaySince >= AwayFor)) || !OpenNade(now) || LeapsInstead(now)) return false;
             at = WhereYouGo(me, NadeWindUp);
         }
         far = Util.FlatDist(me, at);
@@ -273,7 +276,7 @@ internal sealed partial class TacSoldier
         _openRest = now + OpenRest;
         _nadeStands = !open && Duel == Duel.Approach && _hidAt >= 0f;
         Turn(Duel.Throw, now, (empty ? _armsLoads ? "you reload, " : "your gun is empty, " : "")
-            + (open ? _away == Flees.Looking ? "you back away and look at him: a grenade" : "you're in the open: a grenade"
+            + (open ? flees ? "you run on after your roll: a grenade at once" : _away == Flees.Looking ? "you back away and look at him: a grenade" : "you're in the open: a grenade"
                 : Visible ? "you're behind something: a grenade" : $"you're in cover, out of sight for {Unseen:0.0} s: a grenade"));
         if (empty) Stats.EmptyNades++;
         return true;
