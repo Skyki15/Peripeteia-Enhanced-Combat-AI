@@ -106,11 +106,11 @@ internal static class Suppression
         if (any) Stats.PinShots++;
     }
 
-    /// <summary>Points per shot from the gun's damage (all pellets together): a pistol about 1, a rifle about 2, a shotgun 3.5.</summary>
+    /// <summary>Points per shot from the gun's damage in the base game (all pellets together): a pistol about 1, a rifle about 2, a shotgun 3.5.</summary>
     private static float Points(Shoot gun)
     {
         int pellets = Mathf.Max(1, gun.ShotNumber);
-        float pts = Mathf.Clamp(gun.DMG * pellets / 10f, 0.8f, 3.5f);
+        float pts = Mathf.Clamp(WeaponBalance.OwnDamage(gun) * pellets / 10f, 0.8f, 3.5f);
         string name = Util.Alive(gun.gameObject) ? gun.gameObject.name : "?";
         if (Logged.Add(name))
             Plugin.L.LogInfo($"Your '{name}' ({gun.DMG} damage{(pellets > 1 ? $" x {pellets} pellets" : "")}) pins enemies down with " +

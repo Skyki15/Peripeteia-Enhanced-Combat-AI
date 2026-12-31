@@ -1,0 +1,6 @@
+1.65.0 - Weapon balance and new damage rules
+- Every kind of ammo has one damage, whichever gun fires it
+- 12 gauge: 9 pellets with 10 damage, KS-23M: 20 pellets with 10 damage
+- Most rifles and machine guns hit harder, for you and for enemies
+- Headshots do 2 times the damage and no longer kill at once
+- Undetected shots do 2 times the damage, 3 times to the head

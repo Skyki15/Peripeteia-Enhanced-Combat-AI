@@ -32,6 +32,9 @@ internal static class Shots
     /// <summary>A bullet is dealing its damage right now (inside Shoot.shotData).</summary>
     public static bool Firing => _flying.Gun != IntPtr.Zero && _flying.Frame == Time.frameCount;
 
+    /// <summary>... and it's one of yours.</summary>
+    public static bool Yours => Firing && _flying.Player;
+
     /// <summary>A bullet on its way: the gun, whether it's the player's, the frame, and where it was fired from.</summary>
     public struct Bullet
     {

@@ -1,4 +1,4 @@
-Enhanced Combat AI 1.63.3 (Peripeteia)
+Enhanced Combat AI 1.65.0 (Peripeteia)
 ======================================
 
 In the base game, armed enemies mostly walk at you and shoot. With this mod
@@ -288,8 +288,8 @@ Being hit
   on, and one that's looking out of its cover gets back behind it.
 - Everything else makes them flinch as in the base game, melee weapons and
   explosions for example: they lower their gun and do nothing else for up
-  to 1.5 seconds, the longer the harder you hit. (Iskander isn't stunned
-  by normal melee hits, with Melee Overhaul 1.5.9 or newer.)
+  to 1.5 seconds, the longer the harder you hit. (With Melee Overhaul
+  1.5.13 or newer only its special attacks stun, normal melee hits don't.)
 
 Stealth
 - Darkness hides you from a distance, not from someone in front of you. In
@@ -354,6 +354,53 @@ Stealth
 Sight
 - In a fight, enemies can spot you up to 100 m away (most have 30 m in the
   game), if there is enough light on you.
+
+Bullet damage
+- In the base game any bullet to the head kills an enemy at once, however
+  much health he has, and so does shooting off an arm or a leg. Not any
+  more: an enemy dies when his health is used up (most have 100, some 300
+  or more). Your gun's damage counts
+      body, arms and legs                              1 time
+      body, arms and legs, he hasn't detected you      2 times
+      head                                             2 times
+      head, he hasn't detected you                     3 times
+- An enemy who only heard something, is looking around or fights someone
+  else hasn't detected you. The first shot that hits him tells him about
+  you, so only that one gets the bonus (with a shotgun: the whole shell).
+  Once he has lost you completely it takes 5 more seconds.
+- This is for all enemies and for bullets only. Blades, explosions and
+  fire do what they do in the base game. (Melee Overhaul 1.5.13 has its own
+  rule for blades.) When enemies shoot each other a hit to the head counts
+  2 times as well.
+
+Weapon balance
+- In the base game the damage belongs to the gun, not to its ammo: the PKM
+  and the Mosin fire the same round, but one does 30 and the other 50. Now
+  every kind of ammo has one damage, whichever gun fires it. The stronger
+  the real round, the more it does (most enemies have 100 health):
+      .22 Long Rifle                           10
+      9x18, 8mm Nagant                         15
+      9x19, 5.7x28, 7.62 caseless              18
+      .45 ACP, .44 Russian, 7.62x25            20
+      .30 telescoping, 5.56 flechette          20
+      5.45x39, 4.73 caseless, 9x39             25
+      5.56x45                                  28
+      7.62x39, 7x41                            30
+      .44 Magnum, 6.5 mm, .280 British         40
+      7.62x51, 7.62x54, 8 mm Mauser            50
+      12.7x55                                  60
+      .50 BMG                                  100
+      14.5x114, 20x138                         500
+      12 gauge                                 9 pellets x 10 = 90
+      23x75                                    20 pellets x 10 = 200
+      Kiln shell                               100 pellets x 5 = 500
+- The numbers are the same whoever fires the gun, you or an enemy, and go
+  for guns from other mods too. Most rifles and machine guns hit harder
+  than before, and so do the enemies who carry them. Revolvers do less.
+- Grenades, flamethrowers, the APS and the few guns that take several kinds
+  of ammo keep their damage. Shotguns kick as before.
+- How enemies fight with a gun hasn't changed.
+- Nothing of it is saved. Without the mod the guns have their old damage.
 
 Arena
 - Enemies in the arena patrol. They walk from place to place all over it
@@ -427,7 +474,7 @@ INSTALLATION
 4. Extract this mod's zip into the game folder too, so the mod ends up at
        Peripeteia\BepInEx\plugins\EnhancedCombatAI\EnhancedCombatAI.dll
 5. Start the game. The console (and BepInEx\LogOutput.log) now shows
-       Enhanced Combat AI 1.63.3 loaded.
+       Enhanced Combat AI 1.65.0 loaded.
 
 Steam Deck / Linux (Proton): BepInEx only loads with this in the game's
 launch options (Steam > right-click Peripeteia > Properties > General >
@@ -1122,3 +1169,13 @@ away and comes out (needs Melee Overhaul 1.5.11).
 were running, at a walking pace. Now they walk.
 1.63.3 - Iskander reloads his shotgun as soon as he's behind his cover, and
 picks cover that takes you longer to get to (needs Melee Overhaul 1.5.11).
+1.64.0 - Bullets no longer kill enemies at once with a hit to the head or by
+shooting off an arm or a leg. A hit to the head does 2 times the damage.
+- An enemy who hasn't detected you takes 2 times the damage, or 3 times to the
+head.
+1.65.0 - Weapon balance: every kind of ammo has one damage, whichever gun
+fires it. The stronger the real round, the more it does.
+- 12 gauge shells have 9 pellets with 10 damage each, 23x75 shells (KS-23M,
+KS-23) 20 pellets with 10 damage each.
+- Most rifles and machine guns hit harder, for you and for enemies.
+- Revolvers, anti-tank rifles and the Kiln Gun do less.

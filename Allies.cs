@@ -38,6 +38,11 @@ internal sealed class Npc
     /// <summary>Until then the game would have it flinch from the last bullet that hit it (Flinch).</summary>
     public float HurtsUntil = -99f;
 
+    /// <summary>When it last knew of you or was hit by you, and what your last shot found (BulletDamage).</summary>
+    public float FoughtYouAt = -99f;
+    public int ShotFrame = -1;
+    public bool CaughtOut;
+
     /// <summary>It's blind and goes by its ears (Topielec); null for everybody else.</summary>
     public Topielec Ears;
 

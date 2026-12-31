@@ -1051,10 +1051,14 @@ internal sealed class AgentBody
     /// <summary>Is this his health, and he's rolling? Then nothing gets to him.</summary>
     public static bool Dodges(HealthScript health)
     {
-        if (All.Count == 0 || health is null || !ByHealth.TryGetValue(health.Pointer, out var b) || b.Now != AgentMove.Roll) return false;
-        b._dodged++;
+        if (!Rolling(health)) return false;
+        ByHealth[health.Pointer]._dodged++;
         return true;
     }
+
+    /// <summary>He's rolling: nothing hurts him.</summary>
+    public static bool Rolling(HealthScript health) =>
+        All.Count > 0 && health is not null && ByHealth.TryGetValue(health.Pointer, out var b) && b.Now == AgentMove.Roll;
 
     private int _held;
 

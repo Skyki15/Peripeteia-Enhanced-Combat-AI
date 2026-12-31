@@ -108,6 +108,16 @@ internal static class Patches
         int fall = Try("HealthScript.FallDown", () => _h.Patch(AccessTools.Method(typeof(HealthScript), nameof(HealthScript.FallDown)),
             new HarmonyMethod(typeof(Patches), nameof(FallPre)), new HarmonyMethod(typeof(Patches), nameof(FallPost))));
         Plugin.L.LogInfo($"Dead Wardens' guns hook: {fall}/1");
+        // What a bullet does to an enemy. (First: Melee Overhaul looks at the same hit after it. The other dodmg calls this one.)
+        int harm = 0;
+        foreach (var m in AccessTools.GetDeclaredMethods(typeof(HitBox)))
+            if (m.Name == nameof(HitBox.dodmg) && m.GetParameters().Length == 7)
+                harm += Try("HitBox.dodmg (damage)", () => _h.Patch(m, new HarmonyMethod(typeof(Patches), nameof(BulletPre)) { priority = Priority.First }));
+        Plugin.L.LogInfo($"Bullet damage hook: {harm}/1");
+        // How much each gun does. (First: whoever reads a gun's numbers when it starts gets the new ones.)
+        int guns = Try("Shoot.onStart", () => _h.Patch(AccessTools.Method(typeof(Shoot), nameof(Shoot.onStart), Type.EmptyTypes),
+            null, new HarmonyMethod(typeof(Patches), nameof(GunStartedPost)) { priority = Priority.First }));
+        Plugin.L.LogInfo($"Weapon balance hook: {guns}/1");
         // The CIA agent: nothing hurts him while he rolls, and he's on his feet and in his place in every save.
         int agent = 0;
         foreach (var m in AccessTools.GetDeclaredMethods(typeof(HitBox)))
@@ -242,6 +252,20 @@ internal static class Patches
         {
             Util.Warn("warden-gun", e);
         }
+    }
+
+    /// <summary>HitBox.dodmg prefix: how much a bullet hurts there (BulletDamage).</summary>
+    private static void BulletPre(HitBox __instance, ref int DMG, bool extraDmg, bool NonLethal, ref bool ignoreHeadshot)
+    {
+        try { BulletDamage.Hit(__instance, ref DMG, extraDmg, NonLethal, ref ignoreHeadshot); }
+        catch (Exception e) { Util.Warn("bullet-damage", e); }
+    }
+
+    /// <summary>Shoot.onStart postfix: the gun gets its damage (WeaponBalance).</summary>
+    private static void GunStartedPost(Shoot __instance)
+    {
+        try { WeaponBalance.Started(__instance); }
+        catch (Exception e) { Util.Warn("weapon-balance", e); }
     }
 
     // ------------------------------------------------------------------ the CIA agent (AgentBody.cs)
@@ -682,6 +706,7 @@ internal static class Patches
             if (!Plugin.Enabled.Value) return;
             var n = Allies.Note(__instance);
             var s = Director.Find(__instance);
+            BulletDamage.After(n);
             Moves.AfterUpdate(__instance, s, n);
             if (n.Ears != null) n.Ears.After();
             else Stealth.After(__instance);

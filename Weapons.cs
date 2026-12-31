@@ -137,7 +137,7 @@ internal static class Weapons
         }
 
         bool semi = g.SemiAuto;
-        int shots = g.ShotNumber, mag = g.AmmoCount, dmg = g.DMG;
+        int shots = g.ShotNumber, mag = g.AmmoCount, dmg = WeaponBalance.OwnDamage(g);
         float range = g.EffectiveRange, rof = g.RateofFire, zoom = g.ZoomFoV;
         bool pump = g.pumpAction, oneHanded = g.oneHanded, launcher = g.isLauncher;
 

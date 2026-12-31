@@ -90,6 +90,7 @@ public class Director : MonoBehaviour
         AgentBody.Watch();
         DodgeLink.Tick();
         MeleeLink.Tick();
+        BulletDamage.Tick();
         Grenades.Tick(now);
         Stats.Tick(now);
         for (int i = List.Count - 1; i >= 0; i--)
